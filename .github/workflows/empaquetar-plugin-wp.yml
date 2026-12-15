@@ -1,0 +1,54 @@
+name: Generar ZIP Plugin WordPress
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  build-plugin-zip:
+    name: Empaquetar biblioteca-vej.zip
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'dev' || github.base_ref == 'main'
+
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v4
+
+      - name: Preparar y empaquetar ZIP
+        run: |
+          mkdir -p dist
+          # Si la raíz del repositorio ya es el plugin, empaquetamos el contenido excluyendo archivos de desarrollo
+          mkdir -p dist/biblioteca-vej
+          rsync -av --exclude='dist' --exclude='.git' --exclude='.github' ./ dist/biblioteca-vej/
+          cd dist
+          zip -r biblioteca-vej.zip biblioteca-vej
+          echo "ZIP generado con éxito:"
+          ls -lh biblioteca-vej.zip
+
+      - name: Subir artefacto ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: biblioteca-vej-plugin
+          path: dist/biblioteca-vej.zip
+          retention-days: 14
+
+      - name: Añadir comentario en la Pull Request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const message = `### 📦 Plugin WordPress Generado con Éxito\n\n` +
+              `Se ha empaquetado el plugin **biblioteca-vej.zip** a partir de los cambios de esta PR.\n\n` +
+              `Puedes descargar el archivo ZIP listo para instalar en WordPress desde la pestaña **Actions > Summary > Artifacts** de esta ejecución.`;
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: message
+            });
