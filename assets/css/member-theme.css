@@ -1,0 +1,11 @@
+/* Dark color overlay derived from bar/assets/css/member-navigation.css; layout remains original. */
+@media screen {
+html.vej-appearance-dark body.vej-member-screen #vej-member-navigation{border:1px solid #3b4b63;border-bottom:0;background:#1c2c45;box-shadow:0 -4px 22px #142d4524;color:#86acd5;}
+html.vej-appearance-dark body.vej-member-screen #vej-member-navigation .vej-member-destination{color:#b3c0d2;}
+html.vej-appearance-dark body.vej-member-screen #vej-member-navigation .is-current,html.vej-appearance-dark body.vej-member-screen #vej-member-navigation details[open]>summary{background:#28415f;color:#fff;}
+html.vej-appearance-dark body.vej-member-screen #vej-member-navigation :focus-visible{outline:3px solid #b58526;}
+html.vej-appearance-dark body.vej-member-screen #vej-member-navigation .vej-member-menu{background:#172033;border:1px solid #3b4b63;box-shadow:0 5px 25px #142d4533;}
+html.vej-appearance-dark body.vej-member-screen #vej-member-navigation .vej-member-menu a{color:#86acd5;}
+html.vej-appearance-dark body.vej-member-screen #vej-member-navigation .vej-member-menu a:hover{background:#202d42;}
+html.vej-appearance-dark body.vej-member-screen #vej-member-navigation .vej-member-logout{color:#e07b7b!important;}
+}

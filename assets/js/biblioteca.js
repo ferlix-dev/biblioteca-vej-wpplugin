@@ -56,7 +56,7 @@
   let communityReviews = [];
 
   function getRatingForCode(code) {
-    const matching = communityReviews.filter(r => r.codigo === code);
+    const matching = communityReviews.filter(r => r.codigo === code || r.codigo_vinculado === code);
     if (!matching.length) return null;
     const sum = matching.reduce((acc, r) => acc + r.puntuacion, 0);
     return {
@@ -75,6 +75,7 @@
     adquirida: "Adquirida",
     completo: "Completo",
     pendiente_de_completar: "Por completar",
+    incompleto: "Por completar",
     disponible: "Disponible",
     prestado: "Prestado"
   }[s] || String(s || "Sin estado").replaceAll("_"," "));
@@ -193,19 +194,29 @@
   $("stat-copies").textContent = data.ejemplares.length;
   $("stat-proposals").textContent = data.propuestas.length;
 
+  const compactIsbn = value => String(value || "").replace(/[\s\-‐‑–]+/g, "").toLowerCase();
+  const isbnQuery = q => /^[0-9]+x?$/.test(compactIsbn(q)) ? compactIsbn(q) : "";
+
   function getFilteredBooks(){
     const q = ($("catalog-search")?.value || "").trim().toLocaleLowerCase("es");
     const cat = ($("catalog-category")?.value || "").trim().toLocaleLowerCase("es");
     const saga = ($("catalog-saga")?.value || "").trim().toLocaleLowerCase("es");
     const sortBy = $("catalog-sort")?.value || "titulo_asc";
 
+    const isbn = isbnQuery(q);
+    const editions = new Set(isbn ? (data.ejemplares || [])
+      .filter(c => compactIsbn(c.isbn).includes(isbn)).map(c => c.bibliografico) : []);
+    const availability = $("catalog-availability")?.value;
+    const free = availability ? new Set(data.ejemplares.filter(c =>
+      String(c.estado).trim().toLowerCase() === "disponible").map(c => c.bibliografico)) : null;
     let rows = data.libros.filter(x => {
+      if (free && free.has(x.id) !== (availability === "free")) return false;
       const xCat = (x.categoria || "").trim().toLocaleLowerCase("es");
       const matchCat = !cat || xCat === cat;
       const xSaga = (x.saga || "").trim().toLocaleLowerCase("es");
       const matchSaga = !saga || xSaga === saga;
       const searchTarget = [x.titulo, x.autor, x.categoria, x.isbn, x.saga, x.editorial, ...(x.generos || []), ...(x.tematicas || [])].join(" ").toLocaleLowerCase("es");
-      const matchSearch = !q || searchTarget.includes(q);
+      const matchSearch = !q || searchTarget.includes(q) || editions.has(x.id) || (isbn && compactIsbn(x.isbn).includes(isbn));
       return matchCat && matchSaga && matchSearch;
     });
 
@@ -251,7 +262,7 @@
       const xSaga = (x.saga || "").trim().toLocaleLowerCase("es");
       const matchSaga = !saga || xSaga === saga;
       const matchStatus = !status || x.estado === status;
-      const searchTarget = [x.titulo, x.autor, x.categoria, x.saga, x.motivo, x.sinopsis, ...(x.generos || []), ...(x.tematicas || [])].join(" ").toLocaleLowerCase("es");
+      const searchTarget = [x.titulo, x.autor, x.categoria, x.saga, x.isbn, x.motivo, x.sinopsis, ...(x.generos || []), ...(x.tematicas || [])].join(" ").toLocaleLowerCase("es");
       const matchSearch = !q || searchTarget.includes(q);
       return matchCat && matchSaga && matchStatus && matchSearch;
     });
@@ -292,7 +303,7 @@
       const copies = (data.ejemplares || []).filter(c => c.bibliografico === x.id);
       const hasAvailable = copies.some(c => c.estado && c.estado.toLowerCase().includes('disponible'));
       const availLabel = copies.length 
-        ? (hasAvailable ? `🟢 Disponible (${copies.filter(c => c.estado && c.estado.toLowerCase().includes('disponible')).length}/${copies.length})` : `🔴 Prestado (0/${copies.length})`)
+        ? (hasAvailable ? `🟢 Disponible (${copies.filter(c => c.estado && c.estado.toLowerCase().includes('disponible')).length}/${copies.length})` : `🔴 ${copies.every(c => c.estado === copies[0].estado) ? esc(copies[0].estado) : "No disponible"} (0/${copies.length})`)
         : '⚪ Sin ejemplar';
 
       return `
@@ -397,6 +408,7 @@
   function getFilteredLoans() {
     const session = getSession();
     const q = ($("loan-search")?.value || "").trim().toLowerCase();
+    const isbn = isbnQuery(q);
     const stFilter = $("loan-filter-status")?.value || "";
     const today = new Date().toISOString().slice(0, 10);
 
@@ -416,34 +428,126 @@
             return false;
           }
         }
-        if (q && ![l.titulo, l.ejemplar, l.autor, l.categoria, l.socio_alias].join(" ").toLowerCase().includes(q)) return false;
+        if (q && !(isbn && compactIsbn(l.isbn).includes(isbn)) && ![l.titulo, l.ejemplar, l.autor, l.categoria, l.socio_alias].join(" ").toLowerCase().includes(q)) return false;
         return true;
       });
     } else {
       const copies = data.ejemplares || [];
       const prestamosMap = {};
+      const pendingReturns = new Set();
       (data.prestamos || []).forEach(p => {
         if (p.estado === "activo") prestamosMap[p.ejemplar] = p;
+        if (p.estado === "pendiente_confirmacion") pendingReturns.add(p.ejemplar);
       });
 
-      return copies.filter(c => {
+      // Ambos registros reflejan una devolución comunicada, aún sin recepción física.
+      return copies.map(c => pendingReturns.has(c.id) ? {...c, estado:"Pendiente Confirmación"} : c).filter(c => {
         const prestamoActivo = prestamosMap[c.id];
         const isPrestado = c.estado.toLowerCase().includes("prestado");
         const isPendConfirm = c.estado.toLowerCase().includes("confirmación");
         const isOverdue = prestamoActivo && prestamoActivo.fecha_devolucion_prevista && (new Date(prestamoActivo.fecha_devolucion_prevista) < new Date(today));
 
         if (stFilter) {
+          if (isPendConfirm && ["activo","prestado","retrasados"].includes(stFilter)) return false;
           if (stFilter === "retrasados" && !isOverdue) return false;
-          if (stFilter === "confirmacion" && !isPendConfirm) return false;
-          if (stFilter === "disponible" && (isPrestado || isPendConfirm)) return false;
+          if (stFilter === "pendiente_confirmacion" && !isPendConfirm) return false;
+          if (["disponible","en reparación","extraviado"].includes(stFilter) && c.estado.toLowerCase() !== stFilter) return false;
           if (stFilter === "prestado" && !isPrestado) return false;
           if (stFilter === "activo" && (!prestamoActivo || prestamoActivo.estado !== "activo")) return false;
         }
-        if (q && ![c.titulo, c.id, c.ubicacion, c.alias, c.estado].join(" ").toLowerCase().includes(q)) return false;
+        if (q && !(isbn && compactIsbn(c.isbn).includes(isbn)) && ![c.titulo, c.id, c.ubicacion, c.alias, c.estado].join(" ").toLowerCase().includes(q)) return false;
         return true;
       });
     }
   }
+
+  function renderMemberLoans(grid, today) {
+    const selector = $("loan-member");
+    const users = new Map((data.usuarios || []).map(u => [Number(u.id), u.nombre]));
+    const copies = new Map((data.ejemplares || []).map(c => [c.id, c]));
+    const groups = new Map();
+    const counts = new Map();
+    // El historial incluye socios que ya no están en el selector de altas.
+    for (const loan of data.prestamos || []) {
+      const id = Number(loan.usuario_id);
+      const alias = (loan.socio_alias || "").trim();
+      const key = id > 0 ? "id:" + id : "alias:" + alias.toLocaleLowerCase("es");
+      if (!groups.has(key)) {
+        const name = users.get(id) || alias || "Sin socio identificado";
+        const norm = name.toLocaleLowerCase("es");
+        groups.set(key, {key, id, name, norm, loans:[]});
+        counts.set(norm, (counts.get(norm) || 0) + 1);
+      }
+      groups.get(key).loans.push(loan);
+    }
+    const members = [...groups.values()].sort((a,b) => a.name.localeCompare(b.name, "es") || a.id - b.id);
+    for (const m of members) {
+      m.label = counts.get(m.norm) > 1 ? m.name + (m.id > 0 ? " (#" + m.id + ")" : " (sin ID)") : m.name;
+    }
+    const selected = selector.value;
+    const options = [new Option("Todos los socios", ""), ...members.map(m => new Option(m.label, m.key))];
+    selector.replaceChildren(...options);
+    selector.value = groups.has(selected) ? selected : "";
+    const status = $("loan-filter-status").value;
+    const q = $("loan-search").value.trim().toLocaleLowerCase("es");
+    const isbn = isbnQuery(q);
+    const overdue = p => p.estado === "activo" && p.fecha_devolucion_prevista && p.fecha_devolucion_prevista < today;
+    const labels = {activo:"En lectura", pendiente_confirmacion:"Devolución pendiente", devuelto:"Devuelto", cerrado_baja:"Cerrado por baja"};
+    let total = 0;
+    const cards = [];
+    for (const member of members) {
+      if (selector.value && selector.value !== member.key) continue;
+      const rows = member.loans.filter(p => {
+        if (status && (status === "retrasados" ? !overdue(p) : status !== p.estado)) return false;
+        const copy = copies.get(p.ejemplar);
+        return !q || (isbn && compactIsbn(p.isbn || copy?.isbn).includes(isbn)) ||
+          [member.label, p.socio_alias, p.titulo, p.autor, p.ejemplar, p.id, copy?.ubicacion]
+            .join(" ").toLocaleLowerCase("es").includes(q);
+      });
+      if (!rows.length) continue;
+      total += rows.length;
+      rows.sort((a,b) => (b.fecha_prestamo || "").localeCompare(a.fecha_prestamo || ""));
+      cards.push(`
+        <article class="card-item" style="padding:16px; border-top:4px solid var(--accent);">
+          <div style="width:100%; min-width:0; overflow-wrap:anywhere;">
+            <h3 style="margin:0 0 12px; font-size:17px;">👤 ${esc(member.label)} <small>· ${rows.length} ${rows.length === 1 ? "préstamo" : "préstamos"}</small></h3>
+            ${rows.map(p => {
+              const copy = copies.get(p.ejemplar);
+              const active = p.estado === "activo";
+              const pending = p.estado === "pendiente_confirmacion";
+              const late = overdue(p);
+              const edition = p.isbn || copy?.isbn;
+              const badge = late ? "status-rechazada" : pending ? "status-en-revision" : active ? "status-prestado" : "status-default";
+              const dates = [
+                p.fecha_prestamo && "Préstamo: " + p.fecha_prestamo,
+                p.fecha_devolucion && "Devolución: " + p.fecha_devolucion,
+                active && p.fecha_devolucion_prevista && "Vence: " + p.fecha_devolucion_prevista
+              ].filter(Boolean).join(" · ");
+              return `
+                <div class="member-loan" style="border-top:1px solid var(--line); padding:12px 0; display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
+                  ${p.imagen ? `<img src="${esc(p.imagen)}" alt="" loading="lazy" style="width:36px; height:50px; border-radius:4px; object-fit:cover;">` : ""}
+                  <div style="flex:1 1 175px; min-width:0;">
+                    <strong>${esc(p.titulo)}</strong>
+                    <div style="font-size:12px; color:var(--muted);">${esc([p.id, p.ejemplar, edition && "ISBN " + edition, copy?.ubicacion].filter(Boolean).join(" · "))}</div>
+                    <div style="font-size:12px;">${esc(dates)}</div>
+                  </div>
+                  <span class="badge ${badge}">${late ? "Retrasado" : esc(labels[p.estado] || p.estado)}</span>
+                  <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                    ${copy && (active || pending) ? `<button type="button" class="btn-action-small" onclick="window.VEJ_OPEN_FORM_DEVOLUCION('${escJs(p.ejemplar)}','confirmar')">${pending ? "✅ Confirmar" : "🔄 Recepcionar"}</button>` : ""}
+                    ${copy && active ? `<button type="button" class="btn-action-small" onclick="window.VEJ_OPEN_FORM_EDITAR_PRESTAMO('${escJs(p.ejemplar)}')">✏️ Editar préstamo</button>` : ""}
+                    <button type="button" class="btn-action-small" onclick="window.VEJ_OPEN_EJEMPLAR_HISTORY('${escJs(p.ejemplar)}','${escJs(p.titulo)}')">📜 Historial</button>
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>
+        </article>`);
+    }
+    grid.innerHTML = cards.join("");
+    $("loan-count").textContent = `${cards.length} ${cards.length === 1 ? "socio" : "socios"} · ${total} ${total === 1 ? "préstamo" : "préstamos"}`;
+    $("loan-empty").hidden = total > 0;
+    $("loan-empty").textContent = "No hay préstamos que coincidan con los filtros.";
+  }
+
 
   function renderLoans(){
     const session = getSession();
@@ -477,13 +581,24 @@
       } else if (activeSubtabLoans === "bajas") {
         if (eyebrow) eyebrow.textContent = "HISTORIAL DE RETIRADAS Y DESCARTE";
         if (title) title.textContent = "Registro de Bajas y Retiradas de la Biblioteca";
-        if (privacy) privacy.textContent = "Historial auditable para moderadores y administradores con motivos justificados de retirada de ejemplares físicos, obras descatalogadas y propuestas descartadas.";
+        if (privacy) privacy.textContent = "Historial de administración con motivos justificados de retirada de ejemplares físicos, obras descatalogadas y propuestas descartadas.";
       } else {
         if (eyebrow) eyebrow.textContent = "PANEL DE MODERACIÓN Y CONTROL";
         if (title) title.textContent = "Gestión global de ejemplares y préstamos";
         if (privacy) privacy.textContent = "Vista de moderación y administración: inventario general de ejemplares y control de devoluciones.";
       }
     }
+
+    const byMember = isModOrAdmin && activeSubtabLoans === "global" && loanGroupBy === "socio";
+    $("loan-member-label").style.display = byMember ? "grid" : "none";
+    $("loan-status-title").textContent = byMember ? "Estado del préstamo" : "Disponibilidad";
+    const status = $("loan-filter-status");
+    for (const option of status.options) {
+      option.hidden = byMember
+        ? ["disponible","prestado","en reparación","extraviado"].includes(option.value)
+        : option.value === "cerrado_baja";
+    }
+    if (status.selectedOptions[0]?.hidden) status.value = status.value === "prestado" ? "activo" : "";
 
     // Actualizar botones de agrupación por libro o por socio
     $("btn-loan-group-book")?.classList.toggle("active", loanGroupBy === "book");
@@ -643,6 +758,7 @@
               <p class="card-author">${esc(l.autor || bookObj?.autor || '')}</p>
 
               <div style="padding:8px 12px; background:var(--card-subtle, #f8fafc); border-radius:8px; font-size:12px; line-height:1.5; border:1px solid var(--line, #e2e8f0); min-width:210px;">
+                ${l.isbn ? `<div><strong>ISBN:</strong> ${esc(l.isbn)}</div>` : ''}
                 <div>📅 <strong>Préstamo:</strong> ${esc(l.fecha_prestamo || '—')}</div>
                 ${!isDevuelto ? `<div>🎯 <strong>Vencimiento:</strong> <span style="font-weight:600; color:${esVencido ? '#ef4444' : 'inherit'}">${esc(l.fecha_devolucion_prevista || '—')}</span></div>` : ''}
                 ${isAct ? `<div style="margin-top:2px; font-weight:600; color:${esVencido ? '#ef4444' : '#059669'};">${esc(diasTexto)}</div>` : ''}
@@ -694,28 +810,25 @@
           const isProp = b.tipo_objeto === "propuesta";
           const isEj = b.tipo_objeto === "ejemplar";
           const tipoLabel = isProp ? "💡 Propuesta descartada" : (isEj ? "📖 Ejemplar físico" : "📚 Obra descatalogada");
-          const tipoColor = isProp ? "#6366f1" : (isEj ? "#f59e0b" : "#ef4444");
-
+          const kind = isProp ? "proposal" : (isEj ? "copy" : "book");
           return `
-            <article class="card-item" style="border-top: 4px solid ${tipoColor}; background:var(--card-bg, white);">
-              <div class="card-cover" style="background:linear-gradient(135deg, #1e293b, #0f172a); color:white;">
+            <article class="card-item vej-withdrawal vej-withdrawal--${kind}">
+              <div class="card-cover">
                 <span class="cover-code">${esc(b.codigo)}</span>
-                <div class="cover-icon">🗑️</div>
+                <div class="cover-icon" aria-hidden="true">🗑️</div>
               </div>
               <div class="card-body">
                 <div class="card-top">
-                  <span class="tag-cat" style="background:#fee2e2; color:#991b1b;">Retirada / Baja</span>
-                  <span class="badge" style="background:#f1f5f9; color:#475569; border:1px solid #cbd5e1;">${esc(tipoLabel)}</span>
+                  <span class="tag-cat">Retirada / Baja</span>
+                  <span class="badge">${esc(tipoLabel)}</span>
                 </div>
                 <h3 class="card-title">${esc(b.titulo)}</h3>
-                <p class="card-author" style="color:#64748b; font-size:12px;">Ref: <code>${esc(b.codigo)}</code> · Causa: <strong>${esc(b.tipo_baja || 'Retirada')}</strong></p>
-
-                <div style="padding:10px 12px; background:#fff1f2; border-radius:8px; font-size:12px; line-height:1.5; border:1px solid #fecdd3; color:#881337; margin-top:8px;">
-                  <strong style="display:block; margin-bottom:4px; color:#9f1239;">📋 Motivo justificado registrado:</strong>
-                  "${esc(b.motivo)}"
+                <p class="card-author">Ref. <code>${esc(b.codigo)}</code> · Causa: <strong>${esc(b.tipo_baja || 'Retirada')}</strong></p>
+                <div class="vej-withdrawal-reason">
+                  <strong>📋 Motivo justificado registrado</strong>
+                  ${esc(b.motivo || 'Sin motivo registrado')}
                 </div>
-
-                <div style="margin-top:10px; font-size:11px; color:#64748b; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+                <div class="vej-withdrawal-meta">
                   <span>👤 <strong>Tramitado por:</strong> ${esc(b.solicitante)}</span>
                   <span>📅 <strong>Fecha:</strong> ${esc(b.fecha ? b.fecha.slice(0, 16) : '—')}</span>
                 </div>
@@ -727,94 +840,10 @@
 
     } else {
       // Vista Global de Moderación / Administración: Inventario y Préstamos de la asociación
-      const globalCopies = getFilteredLoans();
-      
-      if (loanGroupBy === "socio") {
-        // AGRUPACIÓN POR SOCIO: Muestra qué libros tiene cada socio
-        const prestadosOPendientes = globalCopies.filter(c => {
-          const st = c.estado.toLowerCase();
-          return st.includes("prestado") || st.includes("confirmación") || c.alias;
-        });
-
-        // Agrupar por alias de socio
-        const sociosMap = {};
-        prestadosOPendientes.forEach(c => {
-          const sAlias = (c.alias || "Socio sin asignar").trim();
-          if (!sociosMap[sAlias]) sociosMap[sAlias] = [];
-          sociosMap[sAlias].push(c);
-        });
-
-        const sociosKeys = Object.keys(sociosMap);
-        $("loan-count").textContent = `${sociosKeys.length} socios con préstamos activos (${prestadosOPendientes.length} libros)`;
-
-        if (!sociosKeys.length) {
-          cardsGrid.innerHTML = "";
-          $("loan-empty").textContent = "Actualmente no hay socios con libros prestados en lectura.";
-          $("loan-empty").hidden = false;
-        } else {
-          $("loan-empty").hidden = true;
-          cardsGrid.innerHTML = sociosKeys.map(socioName => {
-            const list = sociosMap[socioName];
-            return `
-              <article class="card-item" style="border-top: 4px solid #0284c7; padding:18px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; border-bottom:1px solid var(--line, #e2e8f0); padding-bottom:10px;">
-                  <div style="display:flex; align-items:center; gap:8px;">
-                    <span style="font-size:1.4rem;">👤</span>
-                    <div>
-                      <h3 style="margin:0; font-size:17px; color:var(--ink, #0f172a); font-weight:700;">${esc(socioName)}</h3>
-                      <span style="font-size:12px; color:var(--muted, #64748b);">${list.length} ${list.length === 1 ? 'ejemplar en préstamo' : 'ejemplares en préstamo'}</span>
-                    </div>
-                  </div>
-                  <span class="badge status-disponible" style="background:#e0f2fe; color:#0369a1; border-color:#bae6fd;">
-                    Lector Activo
-                  </span>
-                </div>
-
-                <div style="display:flex; flex-direction:column; gap:10px;">
-                  ${list.map(c => {
-                    const pActivo = prestamosActivosMap[c.id];
-                    const isPend = c.estado.toLowerCase().includes("confirmación") || (pActivo && pActivo.estado === "pendiente_confirmacion");
-                    const diffMs = (pActivo && pActivo.fecha_devolucion_prevista) ? (new Date(pActivo.fecha_devolucion_prevista) - new Date(today)) : null;
-                    const esVencido = diffMs !== null && diffMs < 0;
-                    const bookObj = (data.libros || []).find(b => b.id === c.bibliografico || b.titulo === c.titulo);
-
-                    return `
-                      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; background:var(--card-subtle, #f8fafc); border-radius:8px; border:1px solid var(--line, #e2e8f0); flex-wrap:wrap;">
-                        <div style="display:flex; align-items:center; gap:12px;">
-                          ${bookObj?.imagen ? `<img src="${esc(bookObj.imagen)}" style="width:36px; height:50px; object-fit:cover; border-radius:4px; box-shadow:0 1px 3px rgba(0,0,0,0.15);">` : `<span style="font-size:24px;">📖</span>`}
-                          <div>
-                            <strong style="font-size:14px; color:var(--ink, #1e293b); display:block;">${esc(c.titulo)}</strong>
-                            <div style="font-size:11px; color:var(--muted, #64748b);">
-                              <code>${esc(c.id)}</code> · Ubicación: ${esc(c.ubicacion || 'General')}
-                              ${pActivo?.fecha_devolucion_prevista ? ` · <span style="color:${esVencido ? '#ef4444' : 'inherit'}; font-weight:${esVencido ? '700' : 'normal'};">Vence: ${esc(pActivo.fecha_devolucion_prevista)}</span>` : ''}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                          <span class="badge ${isPend ? 'status-en-revision' : (esVencido ? 'status-rechazada' : 'status-prestado')}" style="font-size:11px;">
-                            ${isPend ? '🔔 Devolución pendiente' : (esVencido ? '⚠️ Retrasado' : '🔴 Prestado')}
-                          </span>
-                          <button class="btn-action-small" style="background:#0284c7; color:white; border:none; padding:5px 10px; font-size:11px; font-weight:600; border-radius:4px; cursor:pointer;" onclick="if(window.VEJ_OPEN_FORM_DEVOLUCION) window.VEJ_OPEN_FORM_DEVOLUCION('${escJs(c.id)}', 'confirmar');">
-                            ${isPend ? '✅ Confirmar' : '🔄 Recepcionar'}
-                          </button>
-                          <button class="btn-action-small" style="background:#f8fafc; border:1px solid #cbd5e1; color:#0369a1; padding:5px 8px; font-size:11px; font-weight:600; border-radius:4px; cursor:pointer;" title="Editar préstamo o cambiar socio prestatario" onclick="if(window.VEJ_OPEN_FORM_EDITAR_PRESTAMO) window.VEJ_OPEN_FORM_EDITAR_PRESTAMO('${escJs(c.id)}', '${escJs(pActivo?.id || '')}');">
-                            ✏️ Editar Préstamo
-                          </button>
-                          <button class="btn-action-small" style="background:#f8fafc; border:1px solid #cbd5e1; color:#0369a1; padding:5px 8px; font-size:11px; font-weight:600; border-radius:4px; cursor:pointer;" title="Ver todos los socios que han tenido este ejemplar" onclick="if(window.VEJ_OPEN_EJEMPLAR_HISTORY) window.VEJ_OPEN_EJEMPLAR_HISTORY('${escJs(c.id)}', '${escJs(c.titulo)}');">
-                            📜 Historial
-                          </button>
-                        </div>
-                      </div>
-                    `;
-                  }).join("")}
-                </div>
-              </article>
-            `;
-          }).join("");
-        }
-
+      if (loanGroupBy === "socio" && isModOrAdmin) {
+        renderMemberLoans(cardsGrid, today);
       } else {
+        const globalCopies = getFilteredLoans();
         // AGRUPACIÓN POR LIBRO / EJEMPLAR (Vista habitual)
         $("loan-count").textContent = `${globalCopies.length} ejemplares en inventario`;
 
@@ -844,7 +873,8 @@
             }
           }
 
-          const borderCol = isPendConfirm ? '#f59e0b' : (isPrestado ? (esVencido ? '#ef4444' : '#f59e0b') : '#10b981');
+          const onShelf = c.estado === "Disponible";
+          const borderCol = !onShelf && !isPrestado && !isPendConfirm ? "#64748b" : isPendConfirm ? '#f59e0b' : (isPrestado ? (esVencido ? '#ef4444' : '#f59e0b') : '#10b981');
 
           return `
             <article class="card-item" style="border-top: 4px solid ${borderCol};">
@@ -855,16 +885,17 @@
               <div class="card-body">
                 <div class="card-top">
                   <span class="tag-cat">${esc(c.ubicacion || 'General')}</span>
-                  <span class="badge ${isPendConfirm ? 'status-en-revision' : (isPrestado ? (esVencido ? 'status-rechazada' : 'status-prestado') : 'status-disponible')}">
-                    ${isPendConfirm ? '🔔 Devolución pendiente' : (isPrestado ? (esVencido ? '⚠️ Retrasado' : '🔴 Prestado') : '🟢 Disponible')}
+                  <span class="badge ${isPendConfirm ? 'status-en-revision' : (isPrestado ? (esVencido ? 'status-rechazada' : 'status-prestado') : (onShelf ? 'status-disponible' : 'status-default'))}">
+                    ${isPendConfirm ? '🔔 Devolución pendiente' : (isPrestado ? (esVencido ? '⚠️ Retrasado' : '🔴 Prestado') : (onShelf ? '🟢 Disponible' : esc(c.estado)))}
                   </span>
                 </div>
                 <h3 class="card-title">${esc(c.titulo)}</h3>
                 <p class="card-author">${esc(bookObj?.autor || (c.bibliografico ? `Ref: ${c.bibliografico}` : ''))}</p>
 
                 <div style="padding:8px 12px; background:var(--card-subtle, #f8fafc); border-radius:8px; font-size:12px; line-height:1.5; border:1px solid var(--line, #e2e8f0); min-width:210px;">
+                ${c.isbn ? `<div><strong>ISBN:</strong> ${esc(c.isbn)}</div>` : ''}
                   <div>📍 <strong>Ubicación:</strong> ${esc(c.ubicacion || 'General')}</div>
-                  <div>👤 <strong>Estado / Prestatario:</strong> <strong style="color:var(--ink, #1e293b);">${esc(c.alias || (isPrestado || isPendConfirm ? 'Prestado a socio' : 'Disponible en sede'))}</strong></div>
+                  <div>👤 <strong>Estado / Prestatario:</strong> <strong style="color:var(--ink, #1e293b);">${esc(c.alias || (isPrestado || isPendConfirm ? 'Prestado a socio' : (onShelf ? 'Disponible en sede' : c.estado)))}</strong></div>
                   ${isPendConfirm ? `
                     <div style="margin-top:4px; font-weight:700; color:#d97706; background:#fef3c7; padding:6px 8px; border-radius:4px; border:1px solid #fde68a;">
                       ⚠️ El socio ha marcado este ejemplar como devuelto. Requiere confirmación física en sede.
@@ -894,7 +925,7 @@
                     <button class="btn-action-small" style="font-size:11px; padding:4px 8px; background:#f0f9ff; border:1px solid #7dd3fc; color:#0369a1; border-radius:4px; cursor:pointer;" title="Modificar socio prestatario o fechas" onclick="if(window.VEJ_OPEN_FORM_EDITAR_PRESTAMO) window.VEJ_OPEN_FORM_EDITAR_PRESTAMO('${escJs(c.id)}', '${escJs(pActivo?.id || '')}');">
                       📋 Editar Préstamo
                     </button>
-                  ` : `
+                  ` : !onShelf ? "" : `
                     <span style="font-size:12px; color:#10b981; font-weight:600; padding:6px 10px; background:#dcfce7; border-radius:6px;">✓ En estantería</span>
                   `}
                   <button class="btn-action-small" style="font-size:11px; padding:4px 8px; background:#f8fafc; border:1px solid #cbd5e1; color:#0369a1; border-radius:4px; cursor:pointer;" title="Ver qué socios han tenido este ejemplar" onclick="if(window.VEJ_OPEN_EJEMPLAR_HISTORY) window.VEJ_OPEN_EJEMPLAR_HISTORY('${escJs(c.id)}', '${escJs(c.titulo)}');">
@@ -978,20 +1009,24 @@
 
     // 3. Muro de Reseñas Recientes
     if (feedContainer) {
+      const catalog = new Map(data.libros.map(book => [book.id, book]));
       feedContainer.innerHTML = communityReviews.map(r => {
         const stars = "⭐".repeat(r.puntuacion);
         const isProp = r.tipo === "propuesta";
+        const acquired = isProp && catalog.get(r.codigo_vinculado || data.vinculos_resenas?.[r.codigo]);
+        const targetCode = acquired ? acquired.id : r.codigo;
+        const targetType = acquired ? "libro" : r.tipo;
         return `
           <article class="card-item" style="border-top: 3px solid ${isProp ? '#10b981' : '#0284c7'};">
             <div class="card-body" style="padding:16px;">
               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
                 <span class="badge ${isProp ? 'status-revision' : 'status-aceptada'}" style="font-size:11px;">
-                  ${isProp ? '💡 Sobre Propuesta' : '📖 Sobre Catálogo'}
+                  ${acquired ? '📖 Propuesta adquirida' : isProp ? '💡 Sobre Propuesta' : '📖 Sobre Catálogo'}
                 </span>
                 <span style="font-size:11px; color:#64748b;">${esc(r.fecha || 'Reciente')}</span>
               </div>
-              <h4 style="margin:0 0 4px; font-size:15px; cursor:pointer;" onclick="window.VEJ_OPEN_DETAIL('${escJs(r.codigo)}', '${escJs(r.tipo)}')">
-                ${esc(r.titulo)} <span style="font-size:11px; color:#64748b;">(${esc(r.codigo)})</span>
+              <h4 style="margin:0 0 4px; font-size:15px; cursor:pointer;" onclick="window.VEJ_OPEN_DETAIL('${escJs(targetCode)}', '${escJs(targetType)}')">
+                ${esc(acquired ? acquired.titulo : r.titulo)} <span style="font-size:11px; color:#64748b;">(${esc(targetCode)})</span>
               </h4>
               <div style="display:flex; align-items:center; gap:6px; margin:6px 0;">
                 <span style="font-size:14px;">${stars}</span>
@@ -1010,6 +1045,7 @@
   // Modal de historial de préstamos por ejemplar físico
   function openEjemplarHistoryModal(ejemplarCodigo, tituloObra) {
     const historyList = (data.prestamos || []).filter(p => p.ejemplar === ejemplarCodigo);
+    const copy = (data.ejemplares || []).find(c => c.id === ejemplarCodigo);
     const prestamoActivo = historyList.find(p => p.estado !== "devuelto");
     const prestamosPasados = historyList.filter(p => p.estado === "devuelto");
     const bookObj = (data.libros || []).find(b => b.titulo === tituloObra || (data.ejemplares || []).find(c => c.id === ejemplarCodigo)?.bibliografico === b.id);
@@ -1023,7 +1059,7 @@
         <div class="modal-hero-layout">
           ${hasImg ? `<img src="${esc(bookObj.imagen)}" alt="Portada de ${esc(tituloObra)}" class="modal-cover-img">` : ''}
           <div>
-            <span class="modal-id">Historial de Ejemplar: ${esc(ejemplarCodigo)}</span>
+            <span class="modal-id">Historial de Ejemplar: ${esc(ejemplarCodigo)}${copy?.isbn ? ` · ISBN ${esc(copy.isbn)}` : ""}</span>
             <h2 id="modal-title">${esc(tituloObra)}</h2>
             <p class="modal-author">${esc(bookObj?.autor || 'Valores en Juego')} · ${historyList.length} ${historyList.length === 1 ? 'préstamo registrado' : 'préstamos registrados'}</p>
           </div>
@@ -1140,17 +1176,32 @@
       <div class="modal-body">
         <div class="modal-meta-grid">
           <div><strong>Categoría:</strong> ${esc(item.categoria)}</div>
-          <div><strong>Estado:</strong> <span class="badge ${statusClass(item.estado)}">${esc(statusLabel(item.estado))}</span></div>
+          <div><strong>Estado:</strong> <span class="badge ${statusClass(isBook ? item.estado_catalogo : item.estado)}">${esc(statusLabel(isBook ? item.estado_catalogo : item.estado))}</span></div>
           ${item.saga ? `<div><strong>Saga:</strong> ${esc(item.saga)}${item.volumen ? ` (Vol. ${esc(item.volumen)})` : ''}</div>` : ''}
           ${item.editorial ? `<div><strong>Editorial:</strong> ${esc(item.editorial)}</div>` : ''}
           ${item.anio ? `<div><strong>Año:</strong> ${esc(item.anio)}</div>` : ''}
-          ${item.isbn ? `<div><strong>ISBN:</strong> ${esc(item.isbn)}</div>` : ''}
+          ${item.isbn ? `<div><strong>${isBook ? "ISBN del catálogo" : "ISBN"}:</strong> ${esc(item.isbn)}</div>` : ''}
           ${item.paginas ? `<div><strong>Páginas:</strong> ${esc(item.paginas)}</div>` : ''}
           ${isBook ? `<div><strong>Ejemplares físicos:</strong> ${bookCopies.length} (${bookCopies.filter(c => c.estado === 'Disponible').length} disponibles)</div>` : ''}
           ${!isBook && item.tipo ? `<div><strong>Tipo:</strong> ${esc(item.tipo)}</div>` : ''}
           ${!isBook && item.prioridad ? `<div><strong>Prioridad:</strong> <span class="badge-prio prio-${esc(item.prioridad)}">${esc(item.prioridad === 'alta' ? '🔥 Alta' : item.prioridad === 'media' ? '⚡ Media' : item.prioridad === 'baja' ? '⏳ Baja' : 'Sin valorar')}</span></div>` : ''}
         </div>
 
+        ${isModOrAdmin ? `<div style="margin:12px 0">
+          <button type="button" class="btn-action" id="vej-complete-record">Completar ficha</button>
+          <span role="status" id="vej-complete-message"></span>
+        </div>` : ''}
+        ${item.sinopsis?.trim() ? `
+          <section class="modal-notes vej-synopsis">
+            <h4>📖 Sinopsis</h4>
+            <p style="white-space:pre-line; overflow-wrap:anywhere;">${esc(item.sinopsis.trim())}</p>
+          </section>
+        ` : isBook ? `
+          <section class="modal-notes vej-synopsis">
+            <h4>📖 Sinopsis</h4>
+            <p>Sin sinopsis disponible.${isModOrAdmin ? ' Pulsa «Completar ficha» para buscarla.' : ''}</p>
+          </section>
+        ` : ''}
         ${isBook ? `
           <!-- Bloque de Disponibilidad y Préstamo -->
           <div class="modal-availability-box ${bookCopies.some(c => c.estado && c.estado.toLowerCase().includes('disponible')) ? 'available' : 'unavailable'}">
@@ -1158,7 +1209,7 @@
               <div>
                 <div style="display:flex; align-items:center; gap:8px;">
                   <span class="availability-title ${bookCopies.some(c => c.estado && c.estado.toLowerCase().includes('disponible')) ? 'title-available' : 'title-unavailable'}">
-                    ${bookCopies.some(c => c.estado && c.estado.toLowerCase().includes('disponible')) ? '🟢 Ejemplar disponible para préstamo' : '🔴 Todos los ejemplares están actualmente prestados'}
+                    ${bookCopies.some(c => c.estado && c.estado.toLowerCase().includes('disponible')) ? '🟢 Ejemplar disponible para préstamo' : '🔴 No hay ejemplares disponibles'}
                   </span>
                   <span class="availability-counter-badge">
                     ${bookCopies.filter(c => c.estado && c.estado.toLowerCase().includes('disponible')).length} de ${bookCopies.length} disponibles
@@ -1202,6 +1253,9 @@
                   <div class="modal-copy-row">
                     <div>
                       <strong>${esc(c.id)}</strong> (${esc(c.ubicacion || 'General')}) — <span class="badge ${statusClass(c.estado)}">${esc(c.estado)}</span>
+                      <small> · ISBN: ${esc(c.isbn || "Sin indicar")}</small>
+                      ${c.estado_conservacion ? `<small> · Conservación: ${esc(c.estado_conservacion)}</small>` : ''}
+                      ${isModOrAdmin && c.notas_conservacion ? `<div>${esc(c.notas_conservacion)}</div>` : ''}
                     </div>
                     ${isModOrAdmin ? `
                       <div style="display:flex; gap:4px; align-items:center;">
@@ -1241,13 +1295,6 @@
           </div>
         ` : ''}
 
-        ${item.sinopsis ? `
-          <div class="modal-notes">
-            <h4>📖 Sinopsis oficial</h4>
-            <p>${esc(item.sinopsis)}</p>
-          </div>
-        ` : ''}
-
         ${(!isBook && item.motivo && item.motivo !== item.sinopsis) ? `
           <div class="modal-notes modal-proposal-motivo" style="margin-top:12px; border-left:3px solid #6366f1; padding:10px 14px; border-radius:0 8px 8px 0;">
             <h4 style="margin:0 0 4px; font-size:13px;">💡 Motivo de la propuesta</h4>
@@ -1263,7 +1310,10 @@
                 <span>⚖️ Moderación de Propuesta</span>
                 <span class="quick-mod-chip">Solo Moderador/Admin</span>
               </h4>
-              <span class="quick-mod-current-status">Estado actual: <strong>${esc(statusLabel(item.estado))}</strong></span>
+              ${!item.obra_catalogada_id && ["pendiente","en_revision","aceptada","aplazada"].includes(item.estado) ? `
+                <button type="button" class="btn-action" onclick="closeModal(); window.VEJ_OPEN_FORM_EDITAR_PROPUESTA('${escJs(item.id)}')">✏️ Editar propuesta</button>
+              ` : ''}
+              <span class="quick-mod-current-status">Estado actual: <strong>${esc(statusLabel(isBook ? item.estado_catalogo : item.estado))}</strong></span>
             </div>
             
             <form id="form-quick-moderation" onsubmit="event.preventDefault(); window.VEJ_SUBMIT_QUICK_STATUS('${escJs(item.id)}');" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap:12px; align-items:end;">
@@ -1321,7 +1371,7 @@
               </div>
             </div>
             <button class="btn-action" style="background:#0284c7; color:white; border:none; padding:6px 14px; font-size:12px; font-weight:600; border-radius:6px; cursor:pointer;" onclick="window.VEJ_OPEN_REVIEW_FOR('${escJs(item.id)}', '${escJs(item.titulo)}', '${isBook ? 'libro' : 'propuesta'}')">
-              ⭐ ${isBook ? 'Valorar lectura / Ya lo leí' : '⭐ Ya la he leído / Recomendar compra'}
+              ⭐ ${getMyReview(item.id) ? 'Ver mi reseña' : (isBook ? 'Valorar lectura' : 'Valorar propuesta')}
             </button>
           </div>
 
@@ -1354,6 +1404,32 @@
     `;
 
     $("modal-content").innerHTML = content;
+    const complete = $("vej-complete-record");
+    if (complete) complete.addEventListener("click", async () => {
+      const message = $("vej-complete-message");
+      complete.disabled = true;
+      message.textContent = "Consultando fuentes bibliográficas…";
+      try {
+        const resp = await fetch(getApiEndpoint("/enriquecer"), {
+          method: "POST", headers: getApiHeaders(), credentials: "same-origin",
+          body: JSON.stringify({tipo: isBook ? "obra" : "propuesta", codigo: item.id})
+        });
+        const result = await resp.json();
+        if (!resp.ok || !result.success) {
+          message.textContent = result.message || "No se pudo completar la ficha.";
+          return;
+        }
+        await loadLibrary();
+        if (complete.isConnected && !$("modal-backdrop").hidden) {
+          if (!$("vej-load-error")) openDetailModal(id,type);
+          $("vej-complete-message").textContent = result.mensaje + ($("vej-load-error") ? " Recarga la vista." : "");
+        }
+      } catch {
+        message.textContent = "No se pudo actualizar la ficha. Comprueba la conexión.";
+      } finally {
+        complete.disabled = false;
+      }
+    });
     $("modal-backdrop").hidden = false;
     document.body.style.overflow = "hidden";
   }
@@ -1465,14 +1541,18 @@
   function getMyReview(codigo) {
     const session = window.VEJ_ACTIVE_SESSION || getSession();
     const me = normalizeUser(session.user);
-    return communityReviews.find(r => r.codigo === codigo && (typeof r.mia === "boolean" ? r.mia : normalizeUser(r.socio) === me)) || null;
+    return communityReviews.find(r => (r.codigo === codigo || r.codigo_vinculado === codigo) && (typeof r.mia === "boolean" ? r.mia : normalizeUser(r.socio) === me)) || null;
   }
 
   function openReviewModal(codigo, titulo, tipo = "libro") {
     const session = window.VEJ_ACTIVE_SESSION || { user: "Socio 07", role: "socio" };
+    if (tipo === "libro" && codigo.startsWith("EJ-")) {
+      codigo = data.ejemplares.find(e => e.id === codigo)?.bibliografico ||
+        data.prestamos.find(l => l.ejemplar === codigo)?.obra_id || codigo;
+    }
     const isProp = tipo === "propuesta";
     const previa = getMyReview(codigo);
-    if (previa && !previa.editable) {
+    if (previa) {
       $("modal-content").innerHTML = `
         <div class="modal-header" style="background:linear-gradient(135deg, #0284c7, #0369a1); color:white; padding:20px;">
           <span class="modal-id">Tu reseña</span>
@@ -1480,7 +1560,7 @@
           <p class="modal-author" style="margin:0; opacity:0.9;">${esc(titulo)} (${esc(codigo)})</p>
         </div>
         <div class="modal-body" style="padding:20px;">
-          <p style="font-size:14px; margin-bottom:12px;">Solo se admite una reseña por socio y obra, y el plazo de 24 horas para editarla ha terminado.</p>
+          <p style="font-size:14px; margin-bottom:12px;">Tu reseña ya está publicada. Se conserva también al pasar la propuesta al catálogo.</p>
           <p style="font-size:14px; margin-bottom:6px;"><strong>${"⭐".repeat(previa.puntuacion)}</strong> · ${esc(previa.fecha)}</p>
           <p style="font-size:13px; white-space:pre-wrap; margin-bottom:16px;">${esc(previa.comentario)}</p>
           <div style="display:flex; justify-content:flex-end;">
@@ -1504,7 +1584,7 @@
             : 'Tu valoración y comentario ayudarán a otros socios de <strong>Valores en Juego</strong> a descubrir esta obra y enriquecerán nuestro catálogo.'}
         </p>
         <p style="font-size:13px; color:var(--muted, #64748b); margin-bottom:16px;">
-          ${previa ? '✏️ Estás editando tu reseña. Puedes modificarla durante las 24 horas siguientes a su publicación.' : 'ℹ️ Solo puedes publicar una reseña por obra. Podrás editarla durante las 24 horas siguientes.'}
+          Solo puedes publicar una reseña por obra. Revisa tu valoración antes de enviarla porque es definitiva.
         </p>
         <form id="form-review-submit" onsubmit="event.preventDefault(); window.VEJ_SUBMIT_REVIEW('${escJs(codigo)}', '${escJs(titulo)}', '${escJs(tipo)}');">
           <div style="margin-bottom:14px;">
@@ -1536,7 +1616,7 @@
 
           <div style="display:flex; justify-content:flex-end; gap:8px;">
             <button type="button" class="btn-action" onclick="document.getElementById('modal-backdrop').hidden=true;" style="background:transparent; border:1px solid var(--line, #cbd5e1); color:var(--ink, #475569);">Cancelar</button>
-            <button type="submit" class="btn-action" style="background:${isProp ? '#059669' : '#0284c7'}; color:white; border:none; padding:8px 18px; font-weight:600;">✨ ${previa ? 'Guardar cambios' : 'Enviar reseña'} como ${esc(session.user)}</button>
+            <button type="submit" class="btn-action" style="background:${isProp ? '#059669' : '#0284c7'}; color:white; border:none; padding:8px 18px; font-weight:600;">✨ Publicar reseña como ${esc(session.user)}</button>
           </div>
           <div id="review-feedback" style="margin-top:12px;" hidden></div>
         </form>
@@ -1556,14 +1636,10 @@
         s.style.color = idx < val ? "#f59e0b" : "#cbd5e1";
       });
     };
-    updateStars(previa ? previa.puntuacion : 5);
+    updateStars(5);
     stars.forEach(s => {
       s.addEventListener("click", () => updateStars(parseInt(s.dataset.val, 10)));
     });
-    if (previa) {
-      $("review-recommend-val").value = previa.recomendacion || "recomendado";
-      $("review-comment-val").value = previa.comentario || "";
-    }
   }
 
   window.VEJ_SUBMIT_REVIEW = (codigo, titulo, tipo) => {
@@ -1583,7 +1659,7 @@
       box.textContent = "⚠️ " + msg;
     };
 
-    // Enviar a la REST API de WordPress / SQLite; el servidor decide si es alta o edición
+    // El servidor solo admite altas de reseñas.
     fetch(getApiEndpoint("/resenas"), {
       method: "POST",
       headers: getApiHeaders(),
@@ -1600,27 +1676,15 @@
       if (!ok || !res.success) {
         return fail(res.message || res.mensaje || "No se pudo guardar la reseña.");
       }
-      const previa = getMyReview(codigo);
-      if (previa) {
-        Object.assign(previa, { puntuacion: stars, recomendacion: recomendacion, comentario: comentario });
-      } else {
-        communityReviews.unshift({
-          id: res.id,
-          codigo: codigo,
-          titulo: titulo,
-          socio: session.user,
-          puntuacion: stars,
-          recomendacion: recomendacion,
-          comentario: comentario,
-          tipo: tipo || "libro",
-          fecha: new Date().toISOString().slice(0, 10),
-          mia: true,
-          editable: true
-        });
-      }
+      communityReviews.unshift({
+        id: res.id, codigo, titulo, socio: session.user, puntuacion: stars,
+        recomendacion, comentario, tipo: tipo || "libro", mia: true,
+        codigo_vinculado: data.vinculos_resenas?.[codigo] || null,
+        fecha: new Date().toISOString().slice(0, 10)
+      });
       box.hidden = false;
       box.className = "modal-feedback success";
-      box.innerHTML = `<strong>🎉 ¡Reseña ${res.editada ? "actualizada" : "registrada"} con éxito!</strong><br>Has valorado con <strong>${starsEmoji}</strong>. Tu opinión ya cuenta para el ranking de Valores en Juego.`;
+      box.innerHTML = `<strong>🎉 ¡Reseña registrada con éxito!</strong><br>Has valorado con <strong>${starsEmoji}</strong>. Tu opinión ya cuenta para el ranking de Valores en Juego.`;
       setTimeout(() => {
         closeModal();
         renderBooks();
@@ -1694,7 +1758,7 @@
       // Activar la pestaña adecuada
       const targetTab = type === "libro" ? "catalogo" : "propuestas";
       document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x.dataset.tab === targetTab));
-      ["catalogo","propuestas","prestamos","iniciativas"].forEach(t => {
+      ["catalogo","propuestas","prestamos","comunidad","iniciativas"].forEach(t => {
         const p = $("panel-"+t);
         if (p) p.hidden = (t !== targetTab);
       });
@@ -1747,6 +1811,7 @@
       "ID Ejemplar": c.id,
       "Título Obra": c.titulo,
       "ID Bibliográfico": c.bibliografico || "—",
+      "ISBN del ejemplar": c.isbn || "—",
       "Ubicación": c.ubicacion || "—",
       "Disponibilidad": c.estado,
       "Alias Socio": c.alias || "—"
@@ -1766,6 +1831,7 @@
         "ID Préstamo": l.id,
         "Código Ejemplar": l.ejemplar,
         "Título del Libro": l.titulo,
+        "ISBN del ejemplar": l.isbn || ej.isbn || "—",
         "Ubicación Ejemplar": ej.ubicacion || "General",
         "Fecha Préstamo": l.fecha_prestamo || "—",
         "Fecha Prevista Devolución": l.fecha_devolucion_prevista || "—",
@@ -1882,6 +1948,7 @@
     $(id).addEventListener("input", handleProposalFilterChange);
     $(id).addEventListener("change", handleProposalFilterChange);
   });
+  $("loan-member")?.addEventListener("change", renderLoans);
   ["loan-search","loan-filter-status"].filter($).forEach(id => {
     $(id).addEventListener("input", renderLoans);
     $(id).addEventListener("change", renderLoans);
@@ -1960,10 +2027,22 @@
   }
 
   // Inicializar tema según preferencia del navegador o guardada
-  const initialTheme = getPreferredTheme();
+  const memberTheme = document.documentElement.dataset.memberTheme;
+  if (memberTheme && window.VEJAppearance) {
+    const root = document.documentElement;
+    // El control común también revierte la clase si falla el guardado.
+    const syncTheme = () => {
+      const current = root.classList.contains('vej-appearance-dark') ? 'dark' : 'light';
+      root.dataset.memberTheme = current;
+      root.dataset.theme = current;
+    };
+    new MutationObserver(syncTheme).observe(root, {attributes:true, attributeFilter:['class']});
+    if (!$('vej-member-navigation')) themeToggle?.parentElement?.setAttribute('data-vej-appearance-host','');
+  }
+  const initialTheme = memberTheme || getPreferredTheme();
   applyTheme(initialTheme);
 
-  if (themeToggle) {
+  if (themeToggle && !memberTheme) {
     themeToggle.addEventListener("click", () => {
       const current = document.documentElement.getAttribute("data-theme") || getPreferredTheme();
       const next = current === "dark" ? "light" : "dark";
@@ -1973,7 +2052,7 @@
   }
 
   // Escuchar cambios en la preferencia del sistema operativo si no se ha fijado manualmente
-  if (window.matchMedia) {
+  if (!memberTheme && window.matchMedia) {
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", e => {
       if (!localStorage.getItem("vej_theme")) {
         applyTheme(e.matches ? "dark" : "light");
@@ -2198,43 +2277,86 @@ grid.innerHTML = lista.map(ini => {
 // Exponer renderIniciativas globalmente para wp-simulation.js
 window.VEJ_RENDER_INICIATIVAS = renderIniciativas;
 
-// Sincronización en tiempo real con la REST API de WordPress / SQLite
-// Si el servidor REST API está disponible, refresca el catálogo y propuestas con la base de datos viva
-if (window.location.protocol.startsWith("http")) {
-  fetch(getApiEndpoint("/datos"))
-    .then(r => r.json())
-    .then(dbData => {
-      if (dbData && (dbData.libros || dbData.catalogo)) {
-        data.libros = dbData.libros || dbData.catalogo || [];
-        data.ejemplares = dbData.ejemplares || [];
-        data.propuestas = dbData.propuestas || [];
-        data.prestamos = dbData.prestamos || [];
-        data.bajas = dbData.bajas || [];
-        data.iniciativas = dbData.iniciativas || [];
-        data.ubicaciones = dbData.ubicaciones || [];
-        window.BIBLIOTECA_DATA = data;
-        // Si estamos conectados a la REST API viva, las reseñas maestras vienen de la BBDD
-        communityReviews = dbData.resenas || [];
-        
-        // Actualizar contadores
-        if ($("stat-books")) $("stat-books").textContent = data.libros.length;
-        if ($("stat-copies")) $("stat-copies").textContent = data.ejemplares.length;
-        if ($("stat-proposals")) $("stat-proposals").textContent = data.propuestas.length;
-        
-        // Repoblar selectores de categorías con los datos actualizados de SQLite
-        updateCategorySelectors();
-        
-        renderBooks();
-        renderProposals();
-        renderLoans();
-        renderCommunity();
-        renderIniciativas();
-      }
-    })
-    .catch(() => {
-      // Fallback transparente a datos estáticos si se abre directamente como file:///
+let loadSequence = 0;
+async function loadLibrary(proposalId = null) {
+  const request = ++loadSequence;
+  const notice = $("vej-load-error");
+  if (notice) notice.remove();
+  try {
+    const response = await fetch(getApiEndpoint("/datos"), {
+      headers: getApiHeaders(),
+      credentials: "same-origin",
+      cache: "no-store"
     });
+    if (!response.ok) throw new Error(String(response.status));
+    const dbData = await response.json();
+    if (request !== loadSequence) return;
+    if (!Array.isArray(dbData?.libros || dbData?.catalogo) || !Array.isArray(dbData?.propuestas)) {
+      throw new Error("invalid_data");
+    }
+    if (proposalId) {
+      for (const key of ["search", "status", "category", "saga"]) $("proposal-" + key).value = "";
+      $("proposal-sort").value = "codigo_desc";
+    }
+    data.libros = dbData.libros || dbData.catalogo || [];
+    data.ejemplares = dbData.ejemplares || [];
+    data.propuestas = dbData.propuestas || [];
+    data.prestamos = dbData.prestamos || [];
+    data.usuarios = Array.isArray(dbData.usuarios) ? dbData.usuarios : [];
+    data.bajas = dbData.bajas || [];
+    data.iniciativas = dbData.iniciativas || [];
+    data.ubicaciones = dbData.ubicaciones || [];
+    window.BIBLIOTECA_DATA = data;
+    data.vinculos_resenas = dbData.vinculos_resenas || {};
+    communityReviews = dbData.resenas || [];
+
+    // Actualizar contadores
+    if ($("stat-books")) $("stat-books").textContent = data.libros.length;
+    if ($("stat-copies")) $("stat-copies").textContent = data.ejemplares.length;
+    for (const [id,word,plural] of [['stat-books','ficha','fichas'],['stat-copies','ejemplar','ejemplares'],['stat-proposals','propuesta','propuestas']]) {
+      const value = $(id);
+      if (value?.nextElementSibling) value.nextElementSibling.textContent = value.textContent === '1' ? word : plural;
+    }
+    if ($("stat-proposals")) $("stat-proposals").textContent = data.propuestas.length;
+
+    updateCategorySelectors();
+
+    renderBooks();
+    renderProposals();
+    renderLoans();
+    renderCommunity();
+    renderIniciativas();
+    if (proposalId && !data.propuestas.some(item => item.id === proposalId)) {
+      throw new Error("not_visible");
+    }
+  } catch (error) {
+    if (request !== loadSequence) return;
+    const alert = document.createElement("div");
+    alert.id = "vej-load-error";
+    alert.className = "wrap";
+    alert.setAttribute("role", "alert");
+    alert.style.cssText = "padding:14px;background:#fff3cd;color:#523d00;border-radius:8px;margin:12px auto";
+    const sessionError = ["401", "403"].includes(error.message);
+    alert.textContent = (proposalId ? "Propuesta " + proposalId + " guardada. No vuelvas a enviarla. " : "") +
+      (sessionError ? "No se pudo validar la sesión. Recarga la página para renovarla. " :
+       "No se pudo actualizar la biblioteca. Los datos pueden estar incompletos. ");
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.textContent = "Reintentar lectura";
+    retry.addEventListener("click", () => loadLibrary(proposalId));
+    alert.appendChild(retry);
+    document.querySelector("#vej-biblioteca-app-root .sticky-nav-wrapper").after(alert);
+    if (!data.propuestas.length) $("proposal-empty").hidden = true;
+    if (!data.libros.length) $("catalog-empty").hidden = true;
+    console.error("Biblioteca VeJ: error al cargar /datos", error);
+  }
 }
+
+window.VEJ_SHOW_PROPOSAL = id => {
+  window.VEJ_SWITCH_TAB("propuestas");
+  return loadLibrary(id);
+};
+if (window.location.protocol.startsWith("http")) loadLibrary();
 
 applyViewMode("catalog", catalogViewMode);
 applyViewMode("proposal", proposalViewMode);

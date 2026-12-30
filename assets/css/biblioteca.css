@@ -2776,3 +2776,132 @@ footer .wrap {
   from { transform: translateY(100%); }
   to { transform: translateY(0); }
 }
+/* Historial de retiradas. Ambas vistas comparten los mismos colores. */
+.vej-withdrawal {
+  --withdrawal-bg: #fff1f2;
+  --withdrawal-line: #fda4af;
+  --withdrawal-ink: #881337;
+  --withdrawal-secondary: #475569;
+  --withdrawal-accent: #e11d48;
+  --withdrawal-cover: #172033;
+  background: var(--card);
+  color: var(--ink);
+  border-top: 4px solid var(--withdrawal-accent);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.vej-withdrawal--proposal { --withdrawal-accent: #818cf8; }
+.vej-withdrawal--copy { --withdrawal-accent: #f59e0b; }
+:is([data-theme="dark"], .dark) .vej-withdrawal {
+  --withdrawal-bg: #421927;
+  --withdrawal-line: #99445f;
+  --withdrawal-ink: #ffe4e6;
+  --withdrawal-secondary: #cbd5e1;
+  --card: #151e2e;
+  --ink: #f1f5f9;
+  --card-subtle: #243044;
+  --line: #42526b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .vej-withdrawal {
+    --withdrawal-bg: #421927;
+    --withdrawal-line: #99445f;
+    --withdrawal-ink: #ffe4e6;
+    --withdrawal-secondary: #cbd5e1;
+  }
+}
+.vej-withdrawal .card-cover { background: var(--withdrawal-cover); color: #fff; }
+.vej-withdrawal .card-body { min-width: 0; background: var(--card); }
+.vej-withdrawal .card-top { flex-wrap: wrap; gap: 6px; }
+.vej-withdrawal .card-title { color: var(--ink); }
+.vej-withdrawal .card-author, .vej-withdrawal-meta { color: var(--withdrawal-secondary); font-size: 13px; }
+.vej-withdrawal .card-author code { background: transparent; color: inherit; }
+.vej-withdrawal .tag-cat, .vej-withdrawal-reason {
+  background: var(--withdrawal-bg);
+  color: var(--withdrawal-ink);
+  border: 1px solid var(--withdrawal-line);
+}
+.vej-withdrawal .badge {
+  color: var(--ink);
+  background: var(--card-subtle);
+  border: 1px solid var(--line);
+  white-space: normal;
+}
+.vej-withdrawal-reason { order: 4; width: 100%; margin-top: 8px; padding: 10px 12px; border-radius: 8px; font-size: 14px; line-height: 1.5; }
+.vej-withdrawal-reason strong { display: block; margin-bottom: 4px; }
+.vej-withdrawal-meta { order: 5; width: 100%; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.view-mode-list .vej-withdrawal .card-body .card-title { min-width: 0; }
+.view-mode-list .vej-withdrawal :is(.vej-withdrawal-reason,.vej-withdrawal-meta) { margin-top: 0; }
+
+.vej-copy-fields { min-width: 0; margin: 0 0 16px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
+.vej-copy-fields legend { color: var(--ink); font-weight: 700; padding: 0 6px; }
+.vej-copy-fields small { color: var(--ink-light); line-height: 1.4; }
+.vej-copy-fields [hidden] { display: none !important; }
+.vej-copy-fields select, .vej-copy-fields input { min-width: 0; max-width: 100%; }
+
+html[data-member-theme] #btn-theme-toggle {display:none!important}
+
+/* Controles adicionales solo en la plantilla de Biblioteca con diseño compacto. */
+.vb-mobile, .vb-sheet:not([open]) { display:none }
+@media (min-width:768px) { .vb-compact .filters .vb-availability:not(.vb-selected) {display:none} }
+@media (max-width:767px) {
+  .vb-compact .hero-bg-logo {width:118px;height:118px;left:15%;opacity:.14!important}
+  .vb-compact .hero {padding:10px 0 12px}
+  .vb-compact .hero-wrap {display:grid;grid-template-columns:1fr;gap:6px;text-align:center;padding:0}
+  .vb-compact .hero h1 {font-size:1.55rem;line-height:1.15;margin:0}
+  .vb-compact .hero .intro, .vb-compact .hero .eyebrow,
+  .vb-compact .sticky-nav-inner > .tabs, .vb-compact #subnav-actions-bar,
+  .vb-compact #catalog-view-toggle, .vb-compact #panel-catalogo .section-head .eyebrow,
+  .vb-compact #panel-catalogo .filters:not(.vb-open) label:not(.search) {display:none}
+  .vb-compact .hero-stats-box {margin:0 auto}
+  .vb-compact .stats {flex-direction:row;gap:12px;justify-content:center;flex-wrap:wrap}
+  .vb-compact .stat-pill {flex:none;box-shadow:none;backdrop-filter:none;justify-content:center;background:none;border:none;padding:0;gap:4px;min-width:0;display:flex;flex-direction:row;align-items:baseline}
+  .vb-compact .stat-pill strong,.vb-compact .stat-pill span {font:500 12px system-ui;text-transform:none;letter-spacing:0;margin:0}
+  .vb-compact .stat-pill strong {font-weight:750}
+  .vb-compact .sticky-nav-inner {width:100%;padding:0}
+  .vb-compact .vb-tabs {display:grid;grid-template-columns:1fr 1.12fr 1.16fr .72fr;gap:2px;padding:4px}
+  .vb-mobile button,.vb-sheet button {border:0;border-radius:9px;color:var(--ink);background:var(--card-subtle);font:600 clamp(12px,3.4vw,14px) system-ui;min-height:44px;padding:6px 8px;cursor:pointer}
+  .vb-tabs button {background:none;padding:6px 0;min-width:0}
+  .vb-tabs button[aria-current] {background:var(--accent-light);color:var(--accent-dark);box-shadow:inset 0 -3px var(--accent)}
+  .vb-compact .main {font-family:system-ui,sans-serif}
+  .vb-compact #panel-comunidad > p,.vb-compact #panel-iniciativas > p {color:var(--ink-light)!important}
+  .vb-compact .main {width:calc(100% - 24px);padding:12px 0 24px;margin:auto}
+  .vb-compact .section-head {gap:6px;flex-wrap:wrap;margin:0 0 10px}
+  .vb-compact .section-head h2 {font-size:1.3rem;margin:0}
+  .vb-compact .head-actions,.vb-compact #loan-view-toggle-container {max-width:100%;flex-wrap:wrap}
+  .vb-compact .vb-action {display:flex;margin-bottom:12px}
+  .vb-compact .vb-action button {width:100%}
+  .vb-compact #panel-catalogo .filters {padding:0;border:none;box-shadow:none;background:none;display:grid;grid-template-columns:minmax(0,1fr);margin:0 0 14px;gap:8px}
+  .vb-compact .filters input,.vb-compact .filters select {font-size:16px;min-height:44px;width:100%;min-width:0}
+  .vb-compact .vb-tools {display:grid;grid-template-columns:auto auto 1fr;gap:5px}
+  .vb-mobile .vb-primary {color:#fff;background:#684394}
+  .vb-tools [aria-expanded=true] {background:var(--accent-light);color:var(--accent-dark)}
+  .vb-compact #catalog-list:not(.view-mode-list) {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .vb-compact #catalog-list .card-body {padding:10px;overflow-wrap:anywhere;gap:6px;min-width:0}
+  .vb-compact #catalog-list .card-title {font-size:1rem}
+  .vb-compact #catalog-list .card-top,.vb-compact #catalog-list .card-body > div {flex-wrap:wrap;gap:5px!important}
+  .vb-compact #catalog-list .card-body > div[style] > span:only-of-type {display:none}
+  .vb-compact #catalog-list .card-body > div[style] {justify-content:space-between;padding:5px!important}
+  .vb-compact #catalog-list .card-body div[title] span:last-child {color:var(--ink-light)!important}
+  .vb-compact #catalog-list .badge,.vb-compact #catalog-list .tag-cat {white-space:normal;font-size:11px;padding:3px 5px}
+  .vb-compact #catalog-list:not(.view-mode-list) .card-cover {height:clamp(150px,47vw,240px)}
+  .vb-compact #panel-comunidad > div[style*="minmax"],.vb-compact #community-reviews-feed,.vb-compact #iniciativas-grid {grid-template-columns:minmax(0,1fr)!important}
+  body:has(.vb-sheet[open]) {overflow:hidden}
+  .vb-sheet {position:fixed;inset:auto 0 0;margin:0 auto;width:min(100%,520px);max-width:100%;max-height:85vh;max-height:85dvh;overflow:auto;overscroll-behavior:contain;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:20px 20px 0 0;padding:0 16px calc(18px + env(safe-area-inset-bottom))}
+  .vb-sheet::backdrop {background:#080e1db0}
+  .vb-sheet .vb-head {display:flex;align-items:center;justify-content:space-between;gap:12px;position:sticky;top:0;background:var(--card);padding:12px 0}
+  .vb-sheet h2 {font:700 19px system-ui;margin:0}
+  .vb-sheet h3 {font:700 14px system-ui;margin:18px 0 8px;color:var(--ink-light)}
+  .vb-sheet > button,.vb-results button {display:block;text-align:left;width:100%;padding:12px;margin:5px 0;font-size:15px}
+  .vb-sheet input {width:100%;min-height:46px;font:16px system-ui;border-radius:8px;border:1px solid var(--line);background:var(--paper);color:var(--ink);padding:8px}
+  .vb-sheet .vb-danger {color:#fff;background:#942839}
+}
+@media (max-width:359px) {
+  .vb-compact #catalog-list:not(.view-mode-list) {grid-template-columns:minmax(0,1fr)}
+  .vb-compact .vb-tools button {padding-inline:5px}
+}
+
+
+/* El desplegable de socios debe quedar por encima de las pestañas fijas del catálogo. */
+body.vej-member-nav-desktop .vej-library-shell #vej-member-navigation {z-index:1010}
+.vb-sheet .vej-appearance-control {font-family:system-ui,sans-serif}

@@ -14,6 +14,7 @@ class VEJ_Importer {
 
         $total_recibidas = count($filas);
         $procesadas = 0;
+        $scheduled = 0;
         $errores = array();
 
         $current_user = wp_get_current_user();
@@ -32,6 +33,18 @@ class VEJ_Importer {
             $clave_i = preg_replace('/[^\dXx]/', '', (string) $ob['isbn']);
             if ($clave_i !== '' && !isset($obras_por_isbn[$clave_i])) {
                 $obras_por_isbn[$clave_i] = $ref;
+            }
+        }
+        if ($destino === 'catalogo') {
+            // Reconocer las ediciones adicionales incluso si cambia el título en el CSV.
+            $ediciones = $wpdb->get_results("SELECT o.id, o.codigo, e.isbn FROM {$t_ejemplares} e
+                JOIN {$t_obras} o ON e.obra_id = o.id
+                WHERE o.estado_catalogo != 'baja' AND e.estado != 'Baja' AND e.isbn <> '' ORDER BY e.id", ARRAY_A);
+            foreach ($ediciones ?: array() as $ed) {
+                $key = VEJ_Enricher::isbn($ed['isbn']);
+                if ($key !== '' && !isset($obras_por_isbn[$key])) {
+                    $obras_por_isbn[$key] = array('id'=>$ed['id'], 'codigo'=>$ed['codigo']);
+                }
             }
         }
         $props_por_titulo = array();
@@ -54,7 +67,7 @@ class VEJ_Importer {
             $categoria = class_exists('VEJ_Rest_Api') ? VEJ_Rest_Api::normalizar_categoria($categoria_raw) : $categoria_raw;
             $saga = sanitize_text_field($r['saga'] ?? '');
             $volumen = sanitize_text_field($r['volumen'] ?? '');
-            $isbn = sanitize_text_field($r['isbn'] ?? '');
+            $isbn = sanitize_text_field($r['isbn'] ?? $r['isbn referencia'] ?? $r['isbn_referencia'] ?? '');
             $editorial = sanitize_text_field($r['editorial'] ?? '');
             $ubicacion = sanitize_text_field($r['ubicacion'] ?? $r['ubicación'] ?? 'Estantería General');
             $sinopsis = sanitize_textarea_field($r['sinopsis'] ?? '');
@@ -67,12 +80,23 @@ class VEJ_Importer {
             }
 
             // Normalizar ISBN
-            $isbn_limpio = preg_replace('/[^\dXx]/', '', (string)$isbn);
+            $isbn_limpio = VEJ_Enricher::isbn($isbn);
+            if ($isbn !== '' && !$isbn_limpio) {
+                $errores[] = "Fila {$num_fila}: ISBN no válido. Se omite el ISBN y se busca por título y autor.";
+            }
 
             if ($destino === 'catalogo') {
                 // Para catálogo, el autor es obligatorio
                 if (empty($autor)) {
                     $errores[] = "Fila {$num_fila} ('{$titulo}'): Autor obligatorio omitido para carga en Catálogo.";
+                    continue;
+                }
+
+                $status = sanitize_text_field($r['estado'] ?? '') ?: 'Disponible';
+                $condition = sanitize_text_field($r['estado_conservacion'] ?? '');
+                if (!in_array($status,array('Disponible','En reparación','Extraviado'),true)
+                    || !in_array($condition,array('','bueno','regular','deteriorado'),true)) {
+                    $errores[] = "Fila {$num_fila}: revisa la disponibilidad y conservación. Las altas con préstamo requieren seleccionar un socio en la ficha.";
                     continue;
                 }
 
@@ -125,9 +149,11 @@ class VEJ_Importer {
                         $obras_por_isbn[$isbn_limpio] = $ref;
                     }
 
-                    // Enriquecimiento asíncrono si tiene ISBN
-                    if (!empty($isbn_limpio)) {
-                        wp_schedule_single_event(time() + 1, 'vej_enrich_book_event', array('obra', $obra_code, $isbn_limpio, $titulo));
+                    if ($isbn_limpio || $autor) {
+                        if (VEJ_Enricher::schedule('obra', $obra_code, 1 + 4*$scheduled)) $scheduled++;
+                        else $errores[] = "Fila {$num_fila}: no se pudo programar el enriquecimiento.";
+                    } else {
+                        $errores[] = "Fila {$num_fila}: sin ISBN ni autor para completar la ficha.";
                     }
                 }
 
@@ -138,13 +164,19 @@ class VEJ_Importer {
                         'obra_id'       => $obra_id,
                         'obra_codigo'   => $obra_code,
                         'titulo_cache'  => $titulo,
-                        'estado'        => 'Disponible',
+                        'isbn'          => $isbn_limpio,
+                        'estado'        => $status,
+                        'estado_conservacion' => $condition,
+                        'notas_conservacion' => sanitize_textarea_field($r['notas_conservacion'] ?? ''),
                         'ubicacion'     => $ubicacion,
                         'fecha_alta'    => current_time('Y-m-d')
                     ));
                     if ($nuevo_ej !== false) {
                         $ej_creados++;
                     }
+                }
+                if ($ej_creados && $isbn_limpio !== '') {
+                    $obras_por_isbn[$isbn_limpio] = array('id'=>$obra_id, 'codigo'=>$obra_code);
                 }
                 if ($ej_creados < $ejemplares_num) {
                     $errores[] = "Fila {$num_fila} ('{$titulo}'): Solo se crearon {$ej_creados} de {$ejemplares_num} ejemplares por un error de base de datos.";
@@ -176,6 +208,7 @@ class VEJ_Importer {
                     'saga'               => $saga,
                     'volumen'            => $volumen,
                     'isbn_referencia'    => $isbn_limpio,
+                    'sinopsis'           => $sinopsis,
                     'editorial'          => $editorial,
                     'motivo'             => $motivo,
                     'propositor_user_id' => $user_id,
@@ -190,8 +223,11 @@ class VEJ_Importer {
                 $prop_code = $nueva_prop['codigo'];
                 $props_por_titulo[$norm_t] = true;
 
-                if (!empty($isbn_limpio)) {
-                    wp_schedule_single_event(time() + 1, 'vej_enrich_book_event', array('propuesta', $prop_code, $isbn_limpio, $titulo));
+                if ($isbn_limpio || $autor) {
+                    if (VEJ_Enricher::schedule('propuesta', $prop_code, 1 + 4*$scheduled)) $scheduled++;
+                    else $errores[] = "Fila {$num_fila}: no se pudo programar el enriquecimiento.";
+                } else {
+                    $errores[] = "Fila {$num_fila}: sin ISBN ni autor para completar la ficha.";
                 }
 
                 $procesadas++;
@@ -203,7 +239,7 @@ class VEJ_Importer {
             'total'      => $total_recibidas,
             'procesadas' => $procesadas,
             'errores'    => $errores,
-            'mensaje'    => "Carga masiva finalizada: {$procesadas} procesadas con éxito de {$total_recibidas}."
+            'mensaje'    => "Carga masiva finalizada: {$procesadas} procesadas con éxito de {$total_recibidas}. Fichas programadas para completar en segundo plano: {$scheduled}. Recarga más tarde para ver los datos."
         );
     }
 }

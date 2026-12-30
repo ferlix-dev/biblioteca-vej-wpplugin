@@ -25,6 +25,9 @@ foreach ($vej_tablas as $vej_tabla) {
 }
 
 delete_option('vej_biblio_db_version');
+delete_option('vej_biblio_layout');
+delete_option('vej_biblio_audience');
+delete_metadata('user', 0, '_vej_biblio_trial_' . get_current_blog_id(), '', true);
 wp_unschedule_hook('vej_enrich_book_event');
 
 remove_role('moderador_vej');

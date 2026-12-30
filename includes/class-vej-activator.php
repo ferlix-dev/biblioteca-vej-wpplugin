@@ -5,6 +5,32 @@ if (!defined('ABSPATH')) {
 
 class VEJ_Activator {
 
+    // Solo durante la activación explícita, nunca durante migraciones de la base de datos.
+    public static function ensure_library_page() {
+        if (get_page_by_path('biblioteca', OBJECT, array('page'))) {
+            return;
+        }
+
+        if (wp_unique_post_slug('biblioteca', 0, 'publish', 'page', 0) !== 'biblioteca') {
+            wp_die('La ruta /biblioteca/ está ocupada. Revisa las páginas y los adjuntos antes de activar Biblioteca VeJ.');
+        }
+
+        $id = wp_insert_post(array(
+            'post_type'      => 'page',
+            'post_parent'    => 0,
+            'post_title'     => 'Biblioteca',
+            'post_name'      => 'biblioteca',
+            'post_status'    => 'publish',
+            'post_content'   => '[biblioteca_vej]',
+            'comment_status' => 'closed',
+            'ping_status'    => 'closed',
+        ), true);
+
+        if (is_wp_error($id) || !$id) {
+            wp_die('No se pudo crear la página Biblioteca. Revisa los permisos y vuelve a activar el plugin.');
+        }
+    }
+
     public static function activate() {
         global $wpdb;
 
@@ -64,6 +90,7 @@ class VEJ_Activator {
             obra_id bigint(20) unsigned NOT NULL,
             obra_codigo varchar(20) NOT NULL,
             titulo_cache varchar(255) NOT NULL,
+            isbn varchar(30) NULL,
             estado varchar(50) DEFAULT 'Disponible',
             ubicacion varchar(100) DEFAULT 'Estantería General',
             socio_actual varchar(100) NULL,
@@ -207,7 +234,29 @@ class VEJ_Activator {
 
         self::seed_initial_data();
         self::register_roles_and_capabilities();
+        if (version_compare((string)get_option('vej_biblio_db_version', '0'), '1.2.0', '<')) {
+            if (!self::migrate_copy_isbns()) return;
+        }
         update_option('vej_biblio_db_version', VEJ_BIBLIO_DB_VERSION);
+    }
+
+    // Solo la primera copia registrada hereda el ISBN histórico. Las demás pueden ser otras ediciones.
+    private static function migrate_copy_isbns() {
+        global $wpdb;
+        $copies = $wpdb->prefix . 'vej_ejemplares';
+        $books = $wpdb->prefix . 'vej_obras';
+        $rows = $wpdb->get_results("SELECT e.id, o.isbn FROM {$copies} e
+            JOIN (SELECT obra_id, MIN(id) AS primero FROM {$copies} GROUP BY obra_id) f ON e.id = f.primero
+            JOIN {$books} o ON e.obra_id = o.id
+            WHERE e.isbn IS NULL AND o.isbn IS NOT NULL AND o.isbn <> ''", ARRAY_A);
+        if ($wpdb->last_error || !is_array($rows)) return false;
+        foreach ($rows as $row) {
+            $isbn = VEJ_Enricher::isbn($row['isbn']);
+            if ($isbn !== '' && $wpdb->update($copies, array('isbn'=>$isbn), array('id'=>$row['id'], 'isbn'=>null)) === false) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static function maybe_upgrade() {

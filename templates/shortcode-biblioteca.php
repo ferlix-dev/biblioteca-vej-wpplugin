@@ -142,18 +142,31 @@ if (!defined('ABSPATH')) {
 
       <div class="filters" id="loan-filters-bar" style="margin-bottom:16px;">
         <label class="search" style="flex:1; min-width:220px;">Buscar préstamo / ejemplar
-          <input id="loan-search" type="search" placeholder="Título, ejemplar EJ-XXXX, socio…">
+          <input id="loan-search" type="search" placeholder="Título, ISBN, ejemplar, socio…">
         </label>
-        <label id="loan-filter-status-label">Disponibilidad
+        <label id="loan-member-label" style="display:none;">Socio
+          <select id="loan-member" style="width:100%; min-width:0;">
+            <option value="">Todos los socios</option>
+          </select>
+        </label>
+        <label id="loan-filter-status-label"><span id="loan-status-title">Disponibilidad</span>
           <select id="loan-filter-status">
             <option value="">Todos los estados</option>
             <option value="retrasados">⚠️ Libros no devueltos (Fuera de plazo)</option>
             <option value="disponible">🟢 Disponible</option>
             <option value="prestado">🔴 Prestado</option>
+            <option value="en reparación">En reparación</option>
+            <option value="extraviado">Extraviado</option>
             <option value="activo">En lectura (activo)</option>
+            <option value="pendiente_confirmacion">🔔 Devolución pendiente de confirmación</option>
             <option value="devuelto">Devuelto</option>
+            <option value="cerrado_baja" hidden>Cerrado por baja</option>
           </select>
         </label>
+        <div class="view-toggle-group" id="loan-groupby-toggle" style="display:none;">
+          <button type="button" class="btn-view-mode active" id="btn-loan-group-book" title="Ver por Libro / Ejemplar">📚 Por Libro</button>
+          <button type="button" class="btn-view-mode" id="btn-loan-group-socio" title="Ver agrupado por Socio">👥 Por Socio</button>
+        </div>
         <div class="view-toggle-group" id="loan-view-toggle">
           <button class="btn-view-mode active" id="btn-view-loan-grid" title="Vista en cuadrícula / tarjetas" data-view="grid">▦ Cuadrícula</button>
           <button class="btn-view-mode" id="btn-view-loan-list" title="Vista en lista / tabla" data-view="list">☰ Lista</button>

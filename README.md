@@ -105,7 +105,6 @@ Opiniones emitidas por los socios tras disfrutar de una lectura o juego.
 - `puntuacion`: Escala numérica de 1 a 5 estrellas.
 - `recomendacion`: `imprescindible`, `recomendado`, `entretenido` o `prescindible`.
 - `comentario`, `fecha`, `estado_moderacion` (hoy siempre `aprobada`: las reseñas se publican al instante).
-- Regla: una reseña por socio y obra, editable por su autor durante las 24 horas siguientes a publicarla.
 
 ### 6. `wp_vej_bajas` (Libro de Retiradas y Expurgo)
 Auditoría permanente de elementos desincorporados de la sede.
@@ -208,7 +207,7 @@ Panel interactivo con las líneas estratégicas de la asociación. Los moderador
    wp-content/plugins/biblioteca-vej/
    ```
 2. Acceder a **WordPress Admin ➔ Plugins** y pulsar **Activar** en *Biblioteca VeJ*.
-3. Crear una nueva página (ej. *«Biblioteca»*) e insertar el shortcode:
+3. Abrir `/biblioteca/`. Al activar el plugin se publica la página Biblioteca si la ruta está libre. Si la página ya existía se conserva su contenido y estado. En ese caso, añadir el siguiente shortcode solo si falta.
    ```text
    [biblioteca_vej]
    ```
@@ -268,8 +267,6 @@ El código PHP solo se ha validado contra un emulador local, por lo que **antes 
 - [ ] Un préstamo vencido muestra la alerta de retraso al socio y al moderador.
 
 ### 5. Reseñas
-- [ ] Un socio publica una reseña de una obra; un segundo envío edita la misma reseña en lugar de crear otra.
-- [ ] Pasadas 24 horas la reseña ya no se puede editar (se puede simular retrasando `created_at` en la tabla `vej_resenas`).
 
 ### 6. Catálogo, ejemplares e iniciativas
 - [ ] El moderador crea y edita una obra, añade un ejemplar, cambia su estado y ubicación, y crea una ubicación nueva (un nombre repetido da error).
@@ -327,8 +324,24 @@ Ruta base: `/wp-json/biblioteca-vej/v1/`
 | `POST` | `/prestamos` | Autenticado | Solicita el préstamo de un ejemplar disponible (a nombre de otro socio solo moderación). |
 | `POST` | `/prestamos/editar` | `vej_manage_biblio` | Modifica el socio y las fechas de un préstamo activo. |
 | `POST` | `/devoluciones` | Autenticado | El socio marca la devolución de un préstamo propio; la moderación confirma la recepción física. |
-| `POST` | `/resenas` | Autenticado | Crea la reseña del socio para una obra o la edita durante las primeras 24 horas. |
 | `POST` | `/bajas` | `manage_options` (Admin) | Desincorpora un elemento registrando motivo justificado. |
 | `POST` | `/iniciativas/guardar` | `vej_manage_biblio` | Crea o actualiza una iniciativa del roadmap. |
 | `POST` | `/ubicaciones/nueva` | `vej_manage_biblio` | Añade una nueva estantería o espacio físico. |
 | `POST` | `/carga-masiva` | `vej_manage_biblio` | Ingesta masiva de obras o propuestas (máx. 1000 filas). |
+
+## Roles de Biblioteca
+
+Con Biblioteca 1.3.0, Administración 1.7.0 y Socios activos, abre Administración → Biblioteca → Gestionar roles. Solo los administradores generales con `manage_options` pueden guardar cambios. Busca un socio activo por nombre, usuario o número y guarda su rol. El socio debe recargar la biblioteca para actualizar los botones.
+
+- Lector permite consultar el catálogo y solicitar préstamos.
+- Moderador añade gestión de catálogo y préstamos.
+- Administrador de Biblioteca también gestiona bajas. No concede administración general ni permite asignar roles.
+
+Se conserva el perfil de WordPress. La asignación se almacena por sitio en un dato privado del usuario. Si el socio deja de estar activo, sus permisos de gestión quedan suspendidos y se recuperan si vuelve a estar activo. Los administradores generales mantienen el acceso completo. Los antiguos moderadores conservan su acceso hasta que se les asigne un rol explícito.
+
+## Biblioteca 1.5.0
+
+- Los préstamos y las asignaciones requieren un socio activo de Valores en Juego. El módulo Socios debe estar activo para comprobarlo. Se conservan el historial y las devoluciones.
+- POST /resenas solo permite publicar. Una reseña por socio y obra, incluida la propuesta vinculada. El contenido publicado es definitivo.
+- La edición de una obra programa la consulta de metadatos por ISBN o por título y autor. Se respetan los campos manuales. Las valoraciones proceden de las reseñas y de Open Library.
+- Al crear un ejemplar puede elegirse Disponible, Prestado, En reparación o Extraviado. Prestado requiere socio activo y abre un préstamo de 30 días. Las columnas opcionales del CSV de catálogo son estado, estado_conservacion y notas_conservacion. No se asignan préstamos mediante CSV.

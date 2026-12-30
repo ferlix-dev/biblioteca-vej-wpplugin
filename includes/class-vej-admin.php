@@ -6,14 +6,24 @@ if (!defined('ABSPATH')) {
 class VEJ_Admin {
 
     public static function init() {
+        add_action('admin_init', function () {
+            register_setting('vej_biblio_display', 'vej_biblio_layout', array(
+                'type' => 'string',
+                'default' => 'compact',
+                'sanitize_callback' => function ($value) {
+                    return $value === 'classic' ? 'classic' : 'compact';
+                },
+            ));
+        });
         add_action('admin_menu', array(__CLASS__, 'add_admin_menu'));
     }
 
     public static function add_admin_menu() {
+        if (!VEJ_Rest_Api::check_moderator_permission()) return;
         add_menu_page(
             'Biblioteca VeJ',
             'Biblioteca VeJ',
-            'vej_manage_biblio',
+            'read',
             'biblioteca-vej',
             array(__CLASS__, 'render_admin_dashboard'),
             'dashicons-book-alt',
@@ -22,6 +32,7 @@ class VEJ_Admin {
     }
 
     public static function render_admin_dashboard() {
+        if (!VEJ_Rest_Api::check_moderator_permission()) wp_die('Sin permisos.', '', array('response'=>403));
         global $wpdb;
 
         $t_obras = $wpdb->prefix . 'vej_obras';
@@ -42,6 +53,21 @@ class VEJ_Admin {
         ?>
         <div class="wrap">
             <h1>📚 Biblioteca VeJ — Panel de Control y Base de Datos</h1>
+            <?php if (current_user_can('manage_options')) :
+                $layout = get_option('vej_biblio_layout', 'compact');
+                settings_errors();
+            ?>
+            <form method="post" action="<?php echo esc_url(admin_url('options.php')); ?>" class="card">
+                <?php settings_fields('vej_biblio_display'); ?>
+                <h2><label for="vej_biblio_layout">Diseño móvil</label></h2>
+                <select id="vej_biblio_layout" name="vej_biblio_layout">
+                    <option value="compact" <?php selected($layout, 'compact'); ?>>Compacto · Menú Más y filtros plegables</option>
+                    <option value="classic" <?php selected($layout, 'classic'); ?>>Clásico · Diseño anterior</option>
+                </select>
+                <p>Afecta a todos los socios al recargar la Biblioteca. Ambos diseños respetan el tema de cada socio.</p>
+                <?php submit_button('Guardar diseño'); ?>
+            </form>
+            <?php endif; ?>
             <p>Bienvenido al administrador central de la Biblioteca Comunitaria de <strong>Valores en Juego</strong>.</p>
 
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:16px; margin:20px 0;">
@@ -79,9 +105,9 @@ class VEJ_Admin {
 
             <div class="card" style="max-width:800px; padding:20px; margin-top:20px;">
                 <h2>⚙️ Integración en tu Web</h2>
-                <p>Para mostrar la aplicación completa de la Biblioteca en cualquier página o entrada de tu WordPress, simplemente pega el siguiente shortcode:</p>
+                <p>Al activar el plugin se crea la página <code>/biblioteca/</code> si no existe. Si ya existía, se conserva intacta. Para mostrar el catálogo en esa página o en otra, añade este shortcode si falta.</p>
                 <code style="font-size:16px; background:#f1f5f9; padding:8px 14px; border-radius:6px; display:inline-block; margin-bottom:14px;">[biblioteca_vej]</code>
-                <p>Los socios que estén conectados podrán pedir libros, devolver lecturas y redactar reseñas con su usuario. Los moderadores y administradores tendrán activos los botones de gestión, bajas y carga masiva automáticamente.</p>
+                <p>Los socios que estén conectados podrán pedir libros, devolver lecturas y redactar reseñas con su usuario. Los moderadores pueden gestionar el catálogo. Las bajas requieren administración de Biblioteca.</p>
             </div>
         </div>
         <?php

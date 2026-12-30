@@ -42,28 +42,66 @@
     return Array.from(new Set(list));
   }
 
-  // Helper: Obtener selector HTML de usuarios registrados de WordPress
-  function renderUsuariosSelectHtml(selectId, selectedVal = "", required = true) {
-    const data = getData();
-    // Prioridad 1: Usuarios devueltos en vivo por el endpoint REST de WordPress
-    const lista = (data.usuarios && Array.isArray(data.usuarios)) ? data.usuarios : [];
+  const normalizeUser = value => String(value ?? "").trim().toLowerCase();
+  const validUsers = list => Array.isArray(list) ? list.filter(u =>
+    u && Number.isSafeInteger(Number(u.id)) && Number(u.id) > 0 && u.login) : [];
 
-    const targetVal = (selectedVal || "").toLowerCase().trim();
-    const hasUsers = lista.length > 0;
+  function userOptions(users, selectedVal, selectedId) {
+    const target = normalizeUser(selectedVal);
+    const matches = selectedId ? users.filter(u => Number(u.id) === Number(selectedId)) :
+      users.filter(u => target && (normalizeUser(u.login) === target || normalizeUser(u.nombre) === target));
+    const selected = matches.length === 1 ? matches[0] : null;
+    const label = selectedId && !matches.length ? "Selecciona un socio activo" : matches.length > 1 ? "Varios socios coinciden. Elige por usuario." : "Selecciona un socio de WordPress";
+    return `<option value="">${label}</option>` + users.map(u =>
+      `<option value="${Number(u.id)}" ${u === selected ? "selected" : ""}>${esc(u.nombre || u.login)} (@${esc(u.login)})</option>`
+    ).join("");
+  }
 
-    return `
-      <select id="${selectId}" ${required ? "required" : ""} style="width:100%; padding:8px 10px; border-radius:6px; border:1px solid #cbd5e1; background:white; font-size:13px;">
-        <option value="">${hasUsers ? "— Seleccionar socio de WordPress —" : "⚠️ Cargando usuarios de WordPress..."}</option>
-        ${lista.map((u) => {
-          const isSel = (u.nombre.toLowerCase().trim() === targetVal || u.login.toLowerCase().trim() === targetVal);
-          return `<option value="${esc(u.nombre)}" ${isSel ? 'selected' : ''}>👤 ${esc(u.nombre)} (${esc(u.login)})</option>`;
-        }).join("")}
-      </select>
-    `;
+  function renderUsuariosSelectHtml(selectId, selectedVal = "", required = true, selectedId = null) {
+    const users = validUsers(getData().usuarios);
+    const options = users.length ? userOptions(users, selectedVal, selectedId) :
+      '<option value="">Cargando usuarios de WordPress…</option>';
+    return `<select id="${esc(selectId)}" data-vej-users data-alias="${esc(selectedVal)}" data-user-id="${esc(selectedId || "")}"
+      ${required ? "required" : ""} style="width:100%;padding:8px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px">${options}</select>
+      <button type="button" class="btn-action" hidden id="${esc(selectId)}-retry">Reintentar carga de usuarios</button>`;
+  }
+
+  async function populateUsers(select) {
+    const retry = document.getElementById(select.id + "-retry");
+    retry.hidden = true;
+    retry.onclick = () => populateUsers(select);
+    let users = validUsers(getData().usuarios);
+    if (!users.length) {
+      select.replaceChildren(new Option("Cargando usuarios de WordPress…", ""));
+      try {
+        const session = getActiveSession();
+        const url = new URL(session.apiUrl, location.href);
+        if (url.searchParams.has("rest_route")) {
+          url.searchParams.set("rest_route", url.searchParams.get("rest_route").replace(/\/+$/, "") + "/usuarios");
+        } else url.pathname = url.pathname.replace(/\/+$/, "") + "/usuarios";
+        const response = await fetch(url, {credentials:"same-origin",cache:"no-store",headers:{"X-WP-Nonce":session.nonce}});
+        if (!response.ok) throw new Error(String(response.status));
+        users = validUsers((await response.json()).usuarios);
+        if (!select.isConnected) return;
+        if (users.length && window.BIBLIOTECA_DATA) window.BIBLIOTECA_DATA.usuarios = users;
+      } catch (error) {
+        if (!select.isConnected) return;
+        select.replaceChildren(new Option(["401","403"].includes(error.message) ?
+          "Revisa tu sesión y permisos." : "No se pudieron cargar los usuarios.", ""));
+        retry.hidden = false;
+        return;
+      }
+    }
+    if (!users.length) {
+      select.replaceChildren(new Option("No hay socios activos disponibles.", ""));
+      retry.hidden = false;
+      return;
+    }
+    select.innerHTML = userOptions(users, select.dataset.alias, select.dataset.userId);
   }
 
   function renderUbicacionSelectHtml(selectId, selectedVal = "Estantería General") {
-    const ubiList = getUbicacionesDisponibles();
+    const ubiList = [...new Set([selectedVal,...getUbicacionesDisponibles()].filter(Boolean))];
     const session = getActiveSession();
     const isModOrAdmin = session.isModerator || session.isAdmin || session.role === "moderador" || session.role === "admin";
     const options = ubiList.map((u) => `<option value="${esc(u)}" ${u === selectedVal ? "selected" : ""}>${esc(u)}</option>`).join("");
@@ -151,6 +189,60 @@
     document.body.style.overflow = "";
   }
 
+  function copyFields(prefix, copy = {}) {
+    const status = copy.estado || "Disponible";
+    const pending = status === "Pendiente Confirmación";
+    const choices = pending ? [status] : ["Disponible", "Prestado", "En reparación", "Extraviado"];
+    const options = (values,current) => values.map(v => `<option value="${esc(v)}" ${v===current?"selected":""}>${esc(v)}</option>`).join("");
+    return `<fieldset class="vej-copy-fields"><legend>Ejemplar físico</legend>
+      <div class="wp-form-row">
+        <div class="wp-form-group"><label for="${prefix}-estado">Disponibilidad</label>
+        <select id="${prefix}-estado" data-copy="${prefix}">${options(choices,status)}</select></div>
+        <div class="wp-form-group"><label for="${prefix}-fecha">Fecha de alta</label>
+        <input type="date" id="${prefix}-fecha" value="${esc(copy.fecha_alta || '')}"></div>
+      </div>
+      <div class="wp-form-group" id="${prefix}-prestatario-box" hidden>
+        <label for="${prefix}-prestatario">Socio activo *</label>
+        ${renderUsuariosSelectHtml(prefix+"-prestatario", copy.alias || "", false, copy.usuario_id)}
+        <small>Si no hay préstamo activo, se creará uno de 30 días. Si ya existe, se mantendrán las fechas.</small>
+      </div>
+      ${pending ? '<small>Confirma la devolución antes de cambiar la disponibilidad.</small>' : ''}
+      <div class="wp-form-group"><label for="${prefix}-conservacion">Estado de conservación</label>
+        <select id="${prefix}-conservacion"><option value="">Sin evaluar</option>${options(["bueno","regular","deteriorado"],copy.estado_conservacion)}</select>
+      </div>
+      <div class="wp-form-group"><label for="${prefix}-notas">Notas de conservación · Solo gestión</label>
+        <textarea id="${prefix}-notas" rows="2">${esc(copy.notas_conservacion || "")}</textarea>
+      </div>
+      <small>Si dejas la fecha vacía se usará la fecha de hoy.</small>
+    </fieldset>`;
+  }
+
+  function copyValues(prefix) {
+    const value = key => document.getElementById(prefix+"-"+key).value.trim();
+    const estado = value("estado");
+    return {estado, fecha_alta:value("fecha"), estado_conservacion:value("conservacion"),
+      notas_conservacion:value("notas"), ...(estado==="Prestado" ? {usuario_id:Number(value("prestatario"))} : {})};
+  }
+
+  function extraBookFields(prefix, book = {}) {
+    const tags = key => Array.isArray(book[key]) ? book[key].join(", ") : "";
+    return `<div class="wp-form-row">
+      <div class="wp-form-group"><label for="${prefix}-volumen">Volumen</label>
+      <input id="${prefix}-volumen" maxlength="50" value="${esc(book.volumen || '')}"></div>
+      <div class="wp-form-group"><label for="${prefix}-ficha">Estado de la ficha</label>
+      <select id="${prefix}-ficha"><option value="completo">Completa</option><option value="pendiente_de_completar" ${["incompleto","pendiente_de_completar"].includes(book.estado_catalogo)?"selected":""}>Por completar</option></select></div>
+    </div>
+    <div class="wp-form-group"><label for="${prefix}-generos">Géneros · separados por comas</label>
+      <input id="${prefix}-generos" value="${esc(tags("generos"))}"></div>
+    <div class="wp-form-group"><label for="${prefix}-tematicas">Temáticas · separadas por comas</label>
+      <input id="${prefix}-tematicas" value="${esc(tags("tematicas"))}"></div>`;
+  }
+
+  function extraBookValues(prefix) {
+    const value = key => document.getElementById(prefix+"-"+key).value.trim();
+    return {volumen:value("volumen"), estado_catalogo:value("ficha"), generos:value("generos"), tematicas:value("tematicas")};
+  }
+
   function openWpModal(title, contentHtml) {
     injectWpModal();
     const m = document.getElementById("wp-modal-backdrop");
@@ -160,8 +252,32 @@
 
     t.textContent = title;
     b.innerHTML = contentHtml;
+    b.querySelectorAll("select[data-copy]").forEach(status => {
+      const prefix = status.dataset.copy;
+      const sync = () => {
+        const loan = status.value === "Prestado";
+        document.getElementById(prefix+"-prestatario-box").hidden = !loan;
+        document.getElementById(prefix+"-prestatario").required = loan;
+      };
+      status.addEventListener("change", sync);
+      sync();
+    });
+    b.querySelectorAll("select[data-vej-users]").forEach(populateUsers);
     m.hidden = false;
     document.body.style.overflow = "hidden";
+  }
+
+  function validOptionalIsbn(input) {
+    if (!input.value.trim()) return true;
+    const value = input.value.toUpperCase().replace(/[\s\-‐‑–]+/g, "")
+      .replace(/^ISBN(?:10|13)?:?(?=97[89]\d{10}$|\d{9}[\dX]$)/, "");
+    const sum = [...value].reduce((total, c, i) =>
+      total + (c === "X" ? 10 : Number(c)) * (value.length === 10 ? 10-i : i%2 ? 3 : 1), 0);
+    if (/^(97[89]\d{10}|\d{9}[\dX])$/.test(value) && sum % (value.length === 10 ? 11 : 10) === 0) return true;
+    input.setCustomValidity("Revisa el ISBN y su dígito de control o deja el campo vacío.");
+    input.reportValidity();
+    input.setCustomValidity("");
+    return false;
   }
 
   // 1. Formulario: Proponer Obra
@@ -193,6 +309,10 @@
           </div>
         </div>
         <div class="wp-form-group">
+          <label for="wp-p-isbn">ISBN de referencia (opcional)</label>
+          <input type="text" id="wp-p-isbn" maxlength="30" placeholder="ISBN-10 o ISBN-13">
+        </div>
+        <div class="wp-form-group">
           <label for="wp-p-motivo">¿Por qué recomiendas incluir esta lectura? *</label>
           <textarea id="wp-p-motivo" required rows="3" placeholder="Explica brevemente su interés para la comunidad de Valores en Juego..."></textarea>
         </div>
@@ -206,6 +326,7 @@
 
     document.getElementById("wp-form-propuesta")?.addEventListener("submit", (e) => {
       e.preventDefault();
+      if (!validOptionalIsbn(document.getElementById("wp-p-isbn"))) return;
       const titulo = document.getElementById("wp-p-titulo").value.trim();
       const autor = document.getElementById("wp-p-autor").value.trim();
       const categoria = document.getElementById("wp-p-categoria").value;
@@ -214,8 +335,45 @@
 
       executeWordPressOperation({
         tipo: "PROPUESTA",
-        datos: { titulo, autor, categoria, saga, motivo, socio: session.user }
+        datos: { titulo, autor, categoria, saga, motivo, isbn: document.getElementById("wp-p-isbn").value.trim(), socio: session.user }
       });
+    });
+  }
+
+  function renderFormEditarPropuesta(codigo) {
+    const session = getActiveSession();
+    if (!["moderador", "admin"].includes(session.role)) return;
+    const prop = (getData().propuestas || []).find(p => p.id === codigo);
+    if (!prop || prop.obra_catalogada_id || !["pendiente","en_revision","aceptada","aplazada"].includes(prop.estado)) return;
+    const categorias = [...new Set([prop.categoria, ...categoriasOficiales].filter(Boolean))];
+    openWpModal("Editar propuesta", `
+      <form id="wp-form-editar-propuesta" class="wp-form">
+        <div class="wp-form-group">
+          <label for="wp-ep-titulo">Título *</label>
+          <input id="wp-ep-titulo" type="text" maxlength="255" required value="${esc(prop.titulo)}">
+        </div>
+        <div class="wp-form-group">
+          <label for="wp-ep-isbn">ISBN de referencia (opcional)</label>
+          <input id="wp-ep-isbn" type="text" maxlength="30" value="${esc(prop.isbn ?? prop.isbn_referencia ?? '')}">
+        </div>
+        <div class="wp-form-group">
+          <label for="wp-ep-categoria">Categoría *</label>
+          <select id="wp-ep-categoria" required>${categorias.map(c => `<option value="${esc(c)}" ${c === prop.categoria ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+        </div>
+        <p>Con ISBN se consultarán Google Books y Open Library. Sin ISBN se buscará por título y autor en Open Library.</p>
+        <div class="wp-modal-footer">
+          <button type="button" class="btn-wp-cancel" onclick="document.getElementById('wp-modal-close').click()">Cancelar</button>
+          <button type="submit" class="btn-wp-submit">Guardar cambios</button>
+        </div>
+      </form>`);
+    document.getElementById("wp-form-editar-propuesta").addEventListener("submit", e => {
+      e.preventDefault();
+      const isbn = document.getElementById("wp-ep-isbn");
+      if (!validOptionalIsbn(isbn)) return;
+      executeWordPressOperation({tipo:"EDITAR_PROPUESTA", datos:{
+        codigo, titulo:document.getElementById("wp-ep-titulo").value.trim(),
+        isbn:isbn.value.trim(), categoria:document.getElementById("wp-ep-categoria").value
+      }});
     });
   }
 
@@ -263,8 +421,9 @@
             <select id="wp-adq-propuesta">${opciones}</select>
           </div>
           <div class="wp-form-group" id="wp-adq-prop-isbn-wrapper">
-            <label for="wp-adq-isbn">ISBN de la edición adquirida (opcional)</label>
+            <label for="wp-adq-isbn">ISBN del primer ejemplar y del catálogo (opcional)</label>
             <input type="text" id="wp-adq-isbn" placeholder="Ej. 9788466657662">
+            <small>Si lo dejas vacío se usará el ISBN de la propuesta.</small>
           </div>
         </div>
 
@@ -277,7 +436,7 @@
                 ⚡ Buscar datos
               </button>
             </div>
-            <span id="wp-isbn-status" style="display:block; font-size:11px; color:var(--muted, #64748b); margin-top:4px;">Introduce el ISBN para autorellenar título, autor, editorial y año.</span>
+            <span id="wp-isbn-status" style="display:block; font-size:11px; color:var(--muted, #64748b); margin-top:4px;">El ISBN identifica el primer ejemplar y la ficha de catálogo. Busca para completar título, autor, editorial y año.</span>
           </div>
           <div class="wp-form-group">
             <label for="wp-adq-titulo">Título de la obra *</label>
@@ -304,7 +463,15 @@
             </div>
           </div>
           <div class="wp-form-group">
-            <label for="wp-adq-sinopsis">Sinopsis o descripción</label>
+            ${extraBookFields("wp-adq")}
+          <label for="wp-adq-anio">Año de publicación</label>
+          <input id="wp-adq-anio" type="number" min="1" max="9999">
+          <label for="wp-adq-paginas">Páginas</label>
+          <input id="wp-adq-paginas" type="number" min="1" max="999999">
+          <div id="wp-adq-cover"></div>
+        </div>
+        <div class="wp-form-group">
+          <label for="wp-adq-sinopsis">Sinopsis o descripción</label>
             <textarea id="wp-adq-sinopsis" rows="2" placeholder="Resumen breve o notas del libro..."></textarea>
           </div>
         </div>
@@ -314,6 +481,7 @@
           ${renderUbicacionSelectHtml("wp-adq-ubicacion", "Estantería General")}
         </div>
 
+        ${copyFields("wp-adq")}
         <div class="wp-modal-footer">
           <button type="button" class="btn-wp-cancel" onclick="document.getElementById('wp-modal-close').click()">Cancelar</button>
           <button type="submit" class="btn-wp-submit" style="background:#15803d;">🛒 Incorporar inmediatamente a Catálogo</button>
@@ -360,40 +528,78 @@
       }
     };
 
+    const isbnInput = document.getElementById("wp-adq-direct-isbn");
+    const statusSpan = document.getElementById("wp-isbn-status");
+    const cover = document.getElementById("wp-adq-cover");
+    const lookupButton = document.getElementById("btn-fetch-isbn");
+    const category = document.getElementById("wp-adq-categoria");
+    let categoryEdited = false;
+    category.addEventListener("change", () => { categoryEdited = true; });
+    const filled = new Map();
+    let sequence = 0;
+    let portada = "";
+    isbnInput.addEventListener("input", () => {
+      sequence++;
+      lookupButton.disabled = false;
+      for (const [field, value] of filled) if (field.value === value) field.value = "";
+      filled.clear();
+      if (!categoryEdited) category.selectedIndex = 0;
+      portada = "";
+      cover.replaceChildren();
+      statusSpan.textContent = "";
+    });
     window.VEJ_FETCH_ISBN_DATA = async () => {
-      const isbnInput = document.getElementById("wp-adq-direct-isbn");
-      const statusSpan = document.getElementById("wp-isbn-status");
-      const isbnVal = isbnInput ? isbnInput.value.trim() : "";
+      const isbnVal = isbnInput.value.trim();
       if (!isbnVal) {
-        if (statusSpan) statusSpan.innerHTML = `<span style="color:#ef4444;">⚠️ Por favor introduce un ISBN para buscar.</span>`;
+        statusSpan.textContent = "Introduce un ISBN para buscar.";
         return;
       }
-
-      if (statusSpan) statusSpan.innerHTML = `<span style="color:#0284c7;">⏳ Consultando base de datos de libros...</span>`;
-
+      const current = ++sequence;
+      lookupButton.disabled = true;
+      statusSpan.textContent = "Consultando Google Books y Open Library…";
       try {
         const session = getActiveSession();
-        const base = session.apiUrl.replace(/\/+$/, "");
-        const resp = await fetch(`${base}/buscar-isbn?isbn=${encodeURIComponent(isbnVal)}`);
+        const url = new URL(session.apiUrl, location.href);
+        if (url.searchParams.has("rest_route")) {
+          url.searchParams.set("rest_route", url.searchParams.get("rest_route").replace(/\/+$/, "") + "/buscar-isbn");
+        } else url.pathname = url.pathname.replace(/\/+$/, "") + "/buscar-isbn";
+        url.searchParams.set("isbn", isbnVal);
+        const resp = await fetch(url, {
+          credentials: "same-origin", cache: "no-store",
+          headers: { "X-WP-Nonce": session.nonce }
+        });
         const json = await resp.json();
-        if (json.success && json.datos) {
-          const d = json.datos;
-          if (d.titulo && document.getElementById("wp-adq-titulo")) document.getElementById("wp-adq-titulo").value = d.titulo;
-          if (d.autor && document.getElementById("wp-adq-autor")) {
-            const aut = Array.isArray(d.autor) ? d.autor.join(", ") : (d.autor || "");
-            document.getElementById("wp-adq-autor").value = aut;
-          }
-          if (d.editorial && document.getElementById("wp-adq-editorial")) document.getElementById("wp-adq-editorial").value = d.editorial;
-          if (d.sinopsis && document.getElementById("wp-adq-sinopsis")) document.getElementById("wp-adq-sinopsis").value = d.sinopsis;
-
-          if (statusSpan) {
-            statusSpan.innerHTML = `<span style="color:#10b981;">✓ ¡Datos encontrados y autorellenados! Revisa los campos y pulsa Guardar.</span>`;
-          }
-        } else {
-          if (statusSpan) statusSpan.innerHTML = `<span style="color:#eab308;">⚠️ No se encontraron metadatos para ese ISBN. Puedes rellenar los datos manualmente.</span>`;
+        if (current !== sequence || !isbnInput.isConnected) return;
+        if (!resp.ok || !json.success || !json.datos) {
+          statusSpan.textContent = [401,403].includes(resp.status) ? "Sesión no válida. Vuelve a iniciar sesión." :
+            json.message || "No se pudo consultar la ficha. Prueba de nuevo.";
+          return;
         }
-      } catch (err) {
-        if (statusSpan) statusSpan.innerHTML = `<span style="color:#ef4444;">❌ Error al consultar ISBN. Rellena los datos manualmente.</span>`;
+        const d = json.datos;
+        for (const key of ["titulo","autor","editorial","sinopsis","anio","paginas"]) {
+          const field = document.getElementById("wp-adq-" + key);
+          if (d[key] && (!field.value || field.value === filled.get(field))) {
+            field.value = Array.isArray(d[key]) ? d[key].join(", ") : String(d[key]);
+            filled.set(field, field.value);
+          }
+        }
+        if (d.categoria && !categoryEdited) {
+          const match = [...category.options].find(o => o.value.localeCompare(d.categoria, "es", {sensitivity:"base"}) === 0);
+          if (match) category.value = match.value;
+        }
+        if (d.portada && /^https?:\/\//i.test(d.portada)) {
+          portada = d.portada;
+          const image = new Image();
+          image.alt = "Portada de la edición";
+          image.width = 85;
+          image.src = portada;
+          cover.replaceChildren(image);
+        }
+        statusSpan.textContent = "Consulta completada. Revisa los datos antes de guardar.";
+      } catch {
+        if (current === sequence) statusSpan.textContent = "No se pudo conectar. Puedes rellenar la ficha manualmente.";
+      } finally {
+        if (current === sequence) lookupButton.disabled = false;
       }
     };
 
@@ -403,6 +609,7 @@
     document.getElementById("wp-form-adquirir")?.addEventListener("submit", (e) => {
       e.preventDefault();
       const mode = document.querySelector('input[name="wp-adq-mode"]:checked')?.value || "propuesta";
+      if (!validOptionalIsbn(mode === "directa" ? isbnInput : document.getElementById("wp-adq-isbn"))) return;
       const ubicacion = getSelectedUbicacionValue("wp-adq-ubicacion");
 
       if (mode === "directa") {
@@ -417,7 +624,10 @@
         executeWordPressOperation({
           tipo: "ADQUISICION",
           datos: {
-            tipoAlta: "directa",
+            tipoAlta: "directa", ...extraBookValues("wp-adq"), ...copyValues("wp-adq"),
+            paginas: document.getElementById("wp-adq-paginas").value,
+            anio: document.getElementById("wp-adq-anio").value,
+            imagen: portada,
             titulo,
             autor,
             categoria,
@@ -439,7 +649,7 @@
         executeWordPressOperation({
           tipo: "ADQUISICION",
           datos: {
-            tipoAlta: "propuesta",
+            tipoAlta: "propuesta", ...copyValues("wp-adq"),
             propuesta,
             isbn,
             ubicacion,
@@ -526,7 +736,7 @@
       const ejs = (data.ejemplares || []).filter((e) => e.bibliografico === b.id);
       return `<optgroup label="${esc(b.titulo)} (${esc(b.id)})">
         <option value="${esc(b.id)}">📚 Toda la obra: ${esc(b.id)} — ${esc(b.titulo)} (${ejs.length} ejemplares)</option>
-        ${ejs.map((e) => `<option value="${esc(e.id)}">&nbsp;&nbsp;&nbsp;&nbsp;📖 Ejemplar individual: ${esc(e.id)} (${esc(e.ubicacion || 'General')})</option>`).join("")}
+        ${ejs.map((e) => `<option value="${esc(e.id)}">&nbsp;&nbsp;&nbsp;&nbsp;📖 Ejemplar individual: ${esc(e.id)}${copyIsbnLabel(e)} (${esc(e.ubicacion || 'General')})</option>`).join("")}
       </optgroup>`;
     }).join("");
 
@@ -609,7 +819,7 @@
 
     const opciones = ejemplaresDisponibles.length
       ? ejemplaresDisponibles.map((e) =>
-          `<option value="${esc(e.id)}" ${e.id === preselectedEjemplarId ? "selected" : ""}>${esc(e.id)} — ${esc(e.titulo)} (📍 ${esc(e.ubicacion)})</option>`
+          `<option value="${esc(e.id)}" ${e.id === preselectedEjemplarId ? "selected" : ""}>${esc(e.id)} — ${esc(e.titulo)}${copyIsbnLabel(e)} (📍 ${esc(e.ubicacion)})</option>`
         ).join("")
       : (targetBook 
           ? `<option value="">⚠️ No hay copias disponibles de "${esc(targetBook.titulo)}" actualmente</option>`
@@ -617,22 +827,6 @@
 
     const today = new Date().toISOString().slice(0, 10);
     const isModOrAdmin = session.isAdmin || session.isModerator || session.role === "admin" || session.role === "moderador";
-    const listaUsuarios = (data.usuarios && data.usuarios.length) ? data.usuarios : [
-      { id: 1, login: "admin", nombre: "Socio 01 (Admin)" },
-      { id: 2, login: "moderador_vej", nombre: "Socio 12 (Moderador)" },
-      { id: 3, login: "socio_07", nombre: "Socio 07 (Lector)" },
-      { id: 4, login: "socio_18", nombre: "Socio 18" },
-      { id: 5, login: "socio_23", nombre: "Socio 23" },
-      { id: 6, login: "socio_34", nombre: "Socio 34" },
-      { id: 7, login: "socio_42", nombre: "Socio 42" },
-      { id: 8, login: "socio_55", nombre: "Socio 55" }
-    ];
-
-    const opcionesSocios = listaUsuarios.map((u) => {
-      const isSel = (u.nombre === session.user || u.login === session.user);
-      return `<option value="${esc(u.nombre)}" ${isSel ? 'selected' : ''}>👤 ${esc(u.nombre)} (${esc(u.login)})</option>`;
-    }).join("");
-
     const html = `
       <form id="wp-form-prestamo" class="wp-form">
         ${targetBook ? `
@@ -645,8 +839,8 @@
         <div class="wp-form-group">
           <label for="wp-pr-socio">Socio prestatario *</label>
           ${isModOrAdmin ? `
-            ${renderUsuariosSelectHtml("wp-pr-socio", session.user, true)}
-            <small style="color:var(--muted, #64748b); font-size:11px; margin-top:4px; display:block;">🛡️ Como moderador/administrador puedes registrar el préstamo en nombre de cualquier socio registrado en WordPress.</small>
+            ${renderUsuariosSelectHtml("wp-pr-socio", session.user, true, window.VEJ_CONFIG?.userId)}
+            <small style="color:var(--muted, #64748b); font-size:11px; margin-top:4px; display:block;">🛡️ Como moderador/administrador puedes registrar el préstamo en nombre de un socio activo.</small>
           ` : `
             <div class="wp-user-chip">👤 <strong class="wp-current-user-display">${esc(session.user)}</strong> <span style="margin-left:auto; font-size:11px; color:#3b82f6;">Alias registrado</span></div>
             <input type="hidden" id="wp-pr-socio" value="${esc(session.user)}">
@@ -682,7 +876,8 @@
     document.getElementById("wp-form-prestamo")?.addEventListener("submit", (e) => {
       e.preventDefault();
       const ejemplar = document.getElementById("wp-pr-ejemplar").value;
-      const prestatario = (document.getElementById("wp-pr-socio")?.value || session.user).trim();
+      const userId = isModOrAdmin ? Number(document.getElementById("wp-pr-socio").value) : null;
+      if (isModOrAdmin && !userId) return;
       const fecha = document.getElementById("wp-pr-fecha").value;
       const duracion = parseInt(document.getElementById("wp-pr-duracion").value, 10);
 
@@ -693,7 +888,7 @@
 
       executeWordPressOperation({
         tipo: "PRESTAMO",
-        datos: { ejemplar, prestatario, fecha, duracion }
+        datos: { ejemplar, fecha, duracion, ...(isModOrAdmin ? { usuario_id: userId } : {}) }
       });
     });
   }
@@ -717,7 +912,7 @@
 
     const opciones = candidatos.length
       ? candidatos.map((e) =>
-          `<option value="${esc(e.id)}" ${e.id === preselectedEjemplarId ? "selected" : ""}>${esc(e.id)} — ${esc(e.titulo)} [${esc(e.alias || "Sin prestatario")}] (${esc(e.estado)})</option>`
+          `<option value="${esc(e.id)}" ${e.id === preselectedEjemplarId ? "selected" : ""}>${esc(e.id)} — ${esc(e.titulo)}${copyIsbnLabel(e)} [${esc(e.alias || "Sin prestatario")}] (${esc(e.estado)})</option>`
         ).join("")
       : `<option value="">${isSocio ? "No tienes libros prestados pendientes de devolución" : "No hay libros prestados en este momento"}</option>`;
 
@@ -817,8 +1012,8 @@
       return;
     }
 
-    const catOptions = categoriasOficiales.map((c) =>
-      `<option value="${c}" ${c === obra.categoria ? "selected" : ""}>${c}</option>`
+    const catOptions = [...new Set([obra.categoria,...categoriasOficiales].filter(Boolean))].map((c) =>
+      `<option value="${esc(c)}" ${c === obra.categoria ? "selected" : ""}>${esc(c)}</option>`
     ).join("");
 
     const html = `
@@ -853,14 +1048,20 @@
         </div>
         <div class="wp-form-row">
           <div class="wp-form-group">
-            <label for="wp-ed-isbn">ISBN</label>
+            <label for="wp-ed-isbn">ISBN del catálogo</label>
             <input type="text" id="wp-ed-isbn" value="${esc(obra.isbn || '')}">
+            <small>Modificarlo no cambia el ISBN de los ejemplares.</small>
           </div>
           <div class="wp-form-group">
             <label for="wp-ed-anio">Año de publicación</label>
-            <input type="number" id="wp-ed-anio" value="${esc(obra.anio || '')}">
+            <input type="number" id="wp-ed-anio" min="1" max="9999" value="${esc(obra.anio || '')}">
           </div>
         </div>
+        <div class="wp-form-group">
+          <label for="wp-ed-paginas">Páginas</label>
+          <input type="number" id="wp-ed-paginas" min="1" max="999999" value="${esc(obra.paginas || '')}">
+        </div>
+        ${extraBookFields("wp-ed",obra)}
         <div class="wp-form-group">
           <label for="wp-ed-imagen">URL de la Portada</label>
           <input type="url" id="wp-ed-imagen" value="${esc(obra.imagen || '')}">
@@ -879,6 +1080,7 @@
 
     document.getElementById("wp-form-editar-obra")?.addEventListener("submit", (e) => {
       e.preventDefault();
+      if (!validOptionalIsbn(document.getElementById("wp-ed-isbn"))) return;
       executeWordPressOperation({
         tipo: "EDITAR_OBRA",
         datos: {
@@ -890,6 +1092,7 @@
           editorial: document.getElementById("wp-ed-editorial").value.trim(),
           isbn: document.getElementById("wp-ed-isbn").value.trim(),
           anio: document.getElementById("wp-ed-anio").value,
+          paginas: document.getElementById("wp-ed-paginas").value, ...extraBookValues("wp-ed"),
           imagen: document.getElementById("wp-ed-imagen").value.trim(),
           sinopsis: document.getElementById("wp-ed-sinopsis").value.trim(),
           editor: session.user
@@ -899,6 +1102,18 @@
   }
 
   // 8. Formulario: Editar Ejemplar
+  function copyIsbnField(prefix, value) {
+    return `<div class="wp-form-group">
+      <label for="${prefix}-isbn">ISBN de este ejemplar (opcional)</label>
+      <input type="text" id="${prefix}-isbn" maxlength="30" value="${esc(value || '')}" placeholder="ISBN-10 o ISBN-13">
+      <small>Comprueba la edición o deja el campo vacío. El ISBN del catálogo se mantiene.</small>
+    </div>`;
+  }
+
+  function copyIsbnLabel(copy) {
+    return copy?.isbn ? ` · ISBN ${esc(copy.isbn)}` : "";
+  }
+
   function renderFormEditarEjemplar(codigoEjemplar) {
     const session = getActiveSession();
     const data = getData();
@@ -918,24 +1133,12 @@
           <label>Obra asociada</label>
           <input type="text" value="${esc(ej.titulo)} (${esc(ej.bibliografico)})" disabled style="background:#f1f5f9;">
         </div>
+        ${copyIsbnField("wp-ej", ej.isbn)}
         <div class="wp-form-group">
           <label for="wp-ej-ubicacion">Ubicación en sede *</label>
           ${renderUbicacionSelectHtml("wp-ej-ubicacion", ej.ubicacion || "Estantería General")}
         </div>
-        <div class="wp-form-row">
-          <div class="wp-form-group">
-            <label for="wp-ej-estado">Estado de disponibilidad *</label>
-            <select id="wp-ej-estado" onchange="window.VEJ_TOGGLE_EDIT_PRESTATARIO(this.value)">
-              <option value="Disponible" ${ej.estado === 'Disponible' ? 'selected' : ''}>🟢 Disponible en sede</option>
-              <option value="Prestado" ${ej.estado === 'Prestado' ? 'selected' : ''}>🔴 Prestado a un socio</option>
-            </select>
-          </div>
-          <div class="wp-form-group" id="wp-ej-prestatario-box" style="display:${ej.estado === 'Prestado' ? 'block' : 'none'};">
-            <label for="wp-ej-prestatario">Socio prestatario *</label>
-            ${renderUsuariosSelectHtml("wp-ej-prestatario", ej.alias || "", false)}
-            <small style="color:var(--muted, #64748b); font-size:11px; margin-top:4px; display:block;">ℹ️ Selecciona el usuario registrado en WordPress que tiene físicamente esta copia.</small>
-          </div>
-        </div>
+        ${copyFields("wp-ej", ej)}
         <div class="wp-modal-footer">
           <button type="button" class="btn-wp-cancel" onclick="document.getElementById('wp-modal-close').click()">Cancelar</button>
           <button type="submit" class="btn-wp-submit" style="background:#0284c7;">💾 Actualizar ejemplar</button>
@@ -944,20 +1147,14 @@
     `;
     openWpModal(`✏️ Editar Ejemplar Físico (${ej.id})`, html);
 
-    window.VEJ_TOGGLE_EDIT_PRESTATARIO = (val) => {
-      const box = document.getElementById("wp-ej-prestatario-box");
-      if (box) box.style.display = val === "Prestado" ? "block" : "none";
-    };
-
     document.getElementById("wp-form-editar-ejemplar")?.addEventListener("submit", (e) => {
       e.preventDefault();
+      const isbn = document.getElementById("wp-ej-isbn");
+      if (!validOptionalIsbn(isbn)) return;
       const ubicacion = getSelectedUbicacionValue("wp-ej-ubicacion");
-      const estado = document.getElementById("wp-ej-estado").value;
-      const prestatario = document.getElementById("wp-ej-prestatario")?.value.trim() || "";
-
       executeWordPressOperation({
         tipo: "EDITAR_EJEMPLAR",
-        datos: { codigo: ej.id, ubicacion, estado, prestatario, editor: session.user }
+        datos: { codigo: ej.id, ubicacion, isbn: isbn.value.trim(), ...copyValues("wp-ej"), editor: session.user }
       });
     });
   }
@@ -982,10 +1179,12 @@
           <label>Obra</label>
           <input type="text" value="${esc(obra.titulo)} (${esc(obra.id)})" disabled style="background:#f1f5f9;">
         </div>
+        ${copyIsbnField("wp-newej", obra.isbn)}
         <div class="wp-form-group">
           <label for="wp-newej-ubicacion">Ubicación en sede *</label>
           ${renderUbicacionSelectHtml("wp-newej-ubicacion", "Estantería General")}
         </div>
+        ${copyFields("wp-newej")}
         <div class="wp-modal-footer">
           <button type="button" class="btn-wp-cancel" onclick="document.getElementById('wp-modal-close').click()">Cancelar</button>
           <button type="submit" class="btn-wp-submit" style="background:#15803d;">➕ Crear ejemplar físico</button>
@@ -996,10 +1195,12 @@
 
     document.getElementById("wp-form-nuevo-ejemplar")?.addEventListener("submit", (e) => {
       e.preventDefault();
+      const isbn = document.getElementById("wp-newej-isbn");
+      if (!validOptionalIsbn(isbn)) return;
       const ubicacion = getSelectedUbicacionValue("wp-newej-ubicacion");
       executeWordPressOperation({
         tipo: "NUEVO_EJEMPLAR",
-        datos: { obra_codigo: obra.id, ubicacion, editor: session.user }
+        datos: { obra_codigo: obra.id, ubicacion, isbn: isbn.value.trim(), ...copyValues("wp-newej"), editor: session.user }
       });
     });
   }
@@ -1014,23 +1215,6 @@
       return;
     }
 
-    const listaUsuarios = (data.usuarios && data.usuarios.length) ? data.usuarios : [
-      { id: 1, login: "admin", nombre: "Socio 01 (Admin)" },
-      { id: 2, login: "moderador_vej", nombre: "Socio 12 (Moderador)" },
-      { id: 3, login: "socio_07", nombre: "Socio 07 (Lector)" },
-      { id: 4, login: "socio_18", nombre: "Socio 18" },
-      { id: 5, login: "socio_23", nombre: "Socio 23" },
-      { id: 6, login: "socio_34", nombre: "Socio 34" },
-      { id: 7, login: "socio_42", nombre: "Socio 42" },
-      { id: 8, login: "socio_55", nombre: "Socio 55" }
-    ];
-
-    const currentAlias = (prestamo.socio_alias || "").toLowerCase().trim();
-    const opcionesSocios = listaUsuarios.map((u) => {
-      const isSel = (u.nombre.toLowerCase().trim() === currentAlias || u.login.toLowerCase().trim() === currentAlias);
-      return `<option value="${esc(u.nombre)}" ${isSel ? 'selected' : ''}>👤 ${esc(u.nombre)} (${esc(u.login)})</option>`;
-    }).join("");
-
     const html = `
       <form id="wp-form-editar-prestamo" class="wp-form">
         <div class="wp-form-group">
@@ -1039,11 +1223,11 @@
         </div>
         <div class="wp-form-group">
           <label>Ejemplar y Título</label>
-          <input type="text" value="${esc(prestamo.ejemplar)} — ${esc(prestamo.titulo)}" disabled style="background:#f1f5f9;">
+          <input type="text" value="${esc(prestamo.ejemplar)} — ${esc(prestamo.titulo)}${copyIsbnLabel(prestamo)}" disabled style="background:#f1f5f9;">
         </div>
         <div class="wp-form-group">
-          <label for="wp-ep-socio">Socio prestatario actual (Usuarios WordPress) *</label>
-          ${renderUsuariosSelectHtml("wp-ep-socio", prestamo.socio_alias || "", true)}
+          <label for="wp-ep-socio">Socio prestatario activo *</label>
+          ${renderUsuariosSelectHtml("wp-ep-socio", prestamo.socio_alias || "", true, prestamo.usuario_id)}
           <small style="color:var(--muted, #64748b); font-size:11px; margin-top:4px; display:block;">ℹ️ Selecciona el usuario oficial registrado en WordPress al que está asignado el préstamo.</small>
         </div>
         <div class="wp-form-row">
@@ -1070,7 +1254,7 @@
         tipo: "EDITAR_PRESTAMO",
         datos: {
           ejemplar_codigo: codigoEjemplar,
-          socio_alias: document.getElementById("wp-ep-socio").value.trim(),
+          usuario_id: Number(document.getElementById("wp-ep-socio").value),
           fecha_prestamo: document.getElementById("wp-ep-inicio").value,
           fecha_devolucion_prevista: document.getElementById("wp-ep-prevista").value,
           editor: session.user
@@ -1102,8 +1286,9 @@
               📄 Descargar plantilla CSV
             </button>
           </div>
+          <small>En catálogo puedes indicar Disponible, En reparación o Extraviado en la columna estado. Para prestar una copia, selecciona al socio desde la ficha.</small>
           <input type="file" id="wp-bulk-file" accept=".csv,text/csv,text/plain" style="margin-bottom:8px;">
-          <textarea id="wp-bulk-preview" rows="8" placeholder="titulo,autor,categoria,saga,volumen,isbn,editorial,ejemplares,ubicacion,sinopsis,motivo\nElantris,Brandon Sanderson,Fantasía,Cosmere,1,9788466657662,Nova,1,Estantería Fantasía,Ciudad de los dioses,..."></textarea>
+          <textarea id="wp-bulk-preview" rows="8" placeholder="titulo,autor,categoria,saga,volumen,isbn,editorial,ejemplares,ubicacion,sinopsis,motivo,estado,estado_conservacion,notas_conservacion\nElantris,Brandon Sanderson,Fantasía,Cosmere,1,9788466657662,Nova,1,Estantería Fantasía,Ciudad de los dioses,..."></textarea>
         </div>
         <div class="wp-modal-footer">
           <button type="button" class="btn-wp-cancel" onclick="document.getElementById('wp-modal-close').click()">Cancelar</button>
@@ -1114,7 +1299,7 @@
     openWpModal("📁 Carga Masiva desde CSV", html);
 
     document.getElementById("btn-download-csv-template")?.addEventListener("click", () => {
-      const templateContent = `titulo,autor,categoria,saga,volumen,isbn,editorial,ejemplares,ubicacion,sinopsis,motivo\nElantris,Brandon Sanderson,Fantasía,Cosmere,1,9788466657662,Nova,2,Estantería Fantasía,"Historia de la ciudad de Elantris y sus maldiciones.","Fantasía autoconclusiva ideal para iniciar el Cosmere."\nFundación,Isaac Asimov,Ciencia ficción,Trilogía de la Fundación,1,9788497599245,DeBolsillo,1,Estantería CiFi,"Psicohistoria y el declive del Imperio Galáctico.","Un clásico esencial de la ciencia ficción para la sede."`;
+      const templateContent = `titulo,autor,categoria,saga,volumen,isbn,editorial,ejemplares,ubicacion,sinopsis,motivo,estado,estado_conservacion,notas_conservacion\nElantris,Brandon Sanderson,Fantasía,Cosmere,1,9788466657662,Nova,2,Estantería Fantasía,"Historia de la ciudad de Elantris y sus maldiciones.","Fantasía autoconclusiva ideal para iniciar el Cosmere.",Disponible,bueno,\nFundación,Isaac Asimov,Ciencia ficción,Trilogía de la Fundación,1,9788497599245,DeBolsillo,1,Estantería CiFi,"Psicohistoria y el declive del Imperio Galáctico.","Un clásico esencial de la ciencia ficción para la sede.",Disponible,bueno,`;
       const blob = new Blob(["\uFEFF" + templateContent], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -1145,26 +1330,35 @@
         return;
       }
 
-      const lines = rawText.split(/\r?\n/).filter((l) => l.trim().length > 0);
-      if (lines.length < 2) {
-        alert("⚠️ El archivo debe contener al menos una cabecera y una fila de datos.");
+      // Mantener intactos el ISBN y las columnas tras títulos o autores con comas.
+      const delimiter = rawText.split(/\r?\n/,1)[0].includes(";") ? ";" : ",";
+      const rows = [];
+      let row = [], cell = "", quoted = false;
+      for (let i=0; i<=rawText.length; i++) {
+        const c = rawText[i] ?? "\n";
+        if (c === '"') {
+          if (quoted && rawText[i+1] === '"') { cell += '"'; i++; }
+          else if (quoted || !cell.trim()) quoted = !quoted;
+          else cell += c;
+        } else if (!quoted && (c === delimiter || c === "\n" || c === "\r")) {
+          row.push(cell.trim());
+          cell = "";
+          if (c !== delimiter) {
+            if (row.some(Boolean)) rows.push(row);
+            row = [];
+          }
+        } else cell += c;
+      }
+      if (quoted || rows.length < 2) {
+        alert("Revisa las comillas del CSV y comprueba que haya cabecera y datos.");
         return;
       }
-
-      const delimiter = lines[0].includes(";") ? ";" : ",";
-      const headers = lines[0].split(delimiter).map((h) => h.replace(/^["']|["']$/g, "").trim().toLowerCase());
-
-      const filas = [];
-      for (let i = 1; i < lines.length; i++) {
-        const rowVals = lines[i].split(delimiter).map((v) => v.replace(/^["']|["']$/g, "").trim());
-        const rowObj = {};
-        headers.forEach((h, idx) => {
-          rowObj[h] = rowVals[idx] || "";
-        });
-        if (Object.values(rowObj).some((val) => val.length > 0)) {
-          filas.push(rowObj);
-        }
+      const headers = rows.shift().map(h => h.toLowerCase());
+      if (rows.some(values => values.length > headers.length)) {
+        alert("Hay filas con columnas de más. Pon entre comillas los textos que incluyan el separador.");
+        return;
       }
+      const filas = rows.map(values => Object.fromEntries(headers.map((h,i) => [h, values[i] || ""])));
 
       if (filas.length === 0) {
         alert("⚠️ El archivo no contiene filas de datos para procesar.");
@@ -1285,6 +1479,9 @@
     if (payload.tipo === "PROPUESTA") {
       endpoint = "/propuestas";
       reqBody = payload.datos;
+    } else if (payload.tipo === "EDITAR_PROPUESTA") {
+      endpoint = "/propuestas/editar";
+      reqBody = payload.datos;
     } else if (payload.tipo === "CAMBIO_ESTADO") {
       endpoint = "/propuestas/cambiar-estado";
       reqBody = payload.datos;
@@ -1339,6 +1536,8 @@
           throw new Error(body.error || body.message || "La solicitud fue rechazada por el servidor.");
         }
 
+        const showProposal = ["PROPUESTA", "EDITAR_PROPUESTA"].includes(payload.tipo) && body.success === true && body.id && window.VEJ_SHOW_PROPOSAL;
+        if (showProposal) showProposal(body.id);
         const msg = body.mensaje || body.success || "Operación procesada con éxito";
         const erroresList = body.errores && body.errores.length ? body.errores : [];
 
@@ -1362,14 +1561,14 @@
             }
 
             <button type="button" class="btn-wp-submit" id="btn-wp-success-reload" style="background:#15803d; padding:10px 24px; font-size:14px;">
-              🔄 Recargar vista para ver cambios
+              ${showProposal ? "Ver propuestas" : "🔄 Recargar vista para ver cambios"}
             </button>
           </div>
         `;
 
         document.getElementById("btn-wp-success-reload")?.addEventListener("click", () => {
           closeWpModal();
-          window.location.reload();
+          if (!showProposal) window.location.reload();
         });
       })
       .catch((err) => {
@@ -1443,6 +1642,7 @@
 
   // Publicar funciones en window para que biblioteca.js las invoque directamente
   window.VEJ_SIMULATE_ISSUE = executeWordPressOperation;
+  window.VEJ_OPEN_FORM_EDITAR_PROPUESTA = renderFormEditarPropuesta;
   window.VEJ_OPEN_FORM_PROPUESTA = renderFormPropuesta;
   window.VEJ_OPEN_FORM_PRESTAMO = renderFormPrestamo;
   window.VEJ_OPEN_FORM_DEVOLUCION = renderFormDevolucion;
